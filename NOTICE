@@ -1,0 +1,32 @@
+Rebrief
+Copyright 2026 Tasmeer Jamali
+
+This product includes original software developed for the Firebase #BuildHybridAI 2026 Hackathon,
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Open-Source Software Notices:
+-----------------------------------------
+
+1. Firebase JavaScript SDK (`firebase`)
+   Copyright Google LLC
+   License: Apache-2.0
+   https://github.com/firebase/firebase-js-sdk
+
+2. React & React DOM (`react`, `react-dom`)
+   Copyright Meta Platforms, Inc. and affiliates
+   License: MIT
+   https://github.com/facebook/react
+
+3. idb (`idb`)
+   Copyright Jake Archibald
+   License: ISC
+   https://github.com/jakearchibald/idb
+
+4. Lucide Icons (`lucide-react`)
+   Copyright Cole Bemis and Lucide Contributors
+   License: ISC
+   https://github.com/lucide-icons/lucide
+
+5. Development & Verification Tooling (`vite`, `typescript`, `vitest`, `@playwright/test`,
+   `@testing-library/*`, `fake-indexeddb`, `jsdom`, `@types/dom-chromium-ai`)
+   Used during build and automated verification under MIT / Apache-2.0 licenses.

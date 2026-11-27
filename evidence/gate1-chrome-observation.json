@@ -1,0 +1,79 @@
+{
+  "recordedAt": "2026-11-27T19:14:28.974Z",
+  "browser": {
+    "executable": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "version": "158.0.8127.38",
+    "detectedUiSummary": "Chrome 158 Desktop",
+    "promptApiPresent": "Present (window.LanguageModel)",
+    "flagsEnabled": [
+      "AIPromptAPI",
+      "AIPromptAPIMultimodalInput"
+    ],
+    "chromeFlagsUiNames": [
+      "chrome://flags/#prompt-api",
+      "chrome://flags/#prompt-api-multimodal-input"
+    ]
+  },
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5060 (7895 MiB VRAM)",
+    "hostDesktopChromeLocalStatePerformanceClass": "6 (VeryHigh), model_crash_count: 0",
+    "ramGb": 16,
+    "freeDiskGb": 66.8
+  },
+  "firstRunModelPreparationObservation": {
+    "initialAvailabilityBeforeDownload": "DOWNLOADABLE",
+    "sdkMethod": "model.initializeDeviceModel(onProgress)",
+    "observedDownloadProgress": "0% -> 100% completed",
+    "downloadedComponentDir": "OptGuideOnDeviceModel/2025.8.21.1028",
+    "downloadedWeightsSizeMib": 2730.3,
+    "manifestBaseModelSpec": {
+      "name": "v3Nano",
+      "version": "2025.08.14.1358"
+    },
+    "catalogedComponentsInOnDeviceInternals": [
+      {
+        "name": "nano_v3_cpu_component",
+        "version": "2025.8.21.1028",
+        "state": "Ready (100%)"
+      },
+      {
+        "name": "gemma4_component",
+        "version": "2026.11.3.1140",
+        "state": "Cataloged under internal prompt_api_gemma4 use case"
+      }
+    ],
+    "nanoGenerationComplianceNote": "Web APIs (window.LanguageModel and Firebase AI Logic response.inferenceSource) expose execution location, not model generation. Chrome 158 installs v3Nano (2025.8.21.1028) for window.LanguageModel while separately cataloging gemma4_component (2026.11.3.1140); Rebrief does not fabricate a Nano 4 badge."
+  },
+  "automatedCliSandboxNote": "This automated probe spawned chrome.exe inside a restricted Windows CLI job-object sandbox, which blocks Chrome's nested OnDeviceModelService GPU utility sandbox (Performance Class: ServiceCrash, 0 MiB VRAM reported inside the child process, whereas interactive desktop Chrome outside the CLI sandbox reports performance_class: 6 / VeryHigh). This run therefore proves Rebrief's strict ONLY_ON_DEVICE fail-closed behavior (zero silent cloud fallback). Re-run `npm run dev` in interactive desktop Chrome outside a restricted CLI sandbox to record live ON_DEVICE inference.",
+  "gate1Observations": {
+    "initialAvailabilityBeforePrepare": "AVAILABLE",
+    "prepareLocalAiResult": "Local on-device model ready via model.initializeDeviceModel() in 5ms.",
+    "availabilityAfterPrepare": "AVAILABLE",
+    "onlineOnDeviceProbe": {
+      "requestedMode": "ONLY_ON_DEVICE",
+      "observedInferenceSource": "NONE (Failed Closed — No Cloud Fallback)",
+      "rawSdkValue": null,
+      "metaText": "Observed inferenceSource: NONE (Failed Closed — No Cloud Fallback)",
+      "output": "ONLY_ON_DEVICE execution failed: The device is unable to create a session to run the model. Please check the result of availability() first."
+    },
+    "offlineOnDeviceProbe": {
+      "requestedMode": "ONLY_ON_DEVICE",
+      "networkDisabledViaCdp": true,
+      "observedInferenceSource": "NONE (Failed Closed — No Cloud Fallback)",
+      "rawSdkValue": null,
+      "metaText": "Observed inferenceSource: NONE (Failed Closed — No Cloud Fallback)",
+      "output": "Chrome reports the on-device language model as \"unavailable\" on this machine/profile. Check disk space (>=22 GB free), Chrome Prompt API settings, and chrome://on-device-internals."
+    },
+    "workspaceSourceExtractionOnDevice": {
+      "banner": "Chrome reports the on-device language model as \"unavailable\" on this machine/profile. Check disk space (>=22 GB free), Chrome Prompt API settings, and chrome://on-device-internals.Dismiss",
+      "extractedCandidateCount": 0,
+      "samplePreview": []
+    },
+    "cloudProbeWithoutCredentials": {
+      "requestedMode": "ONLY_IN_CLOUD",
+      "failClosedVerified": true,
+      "detail": "Observed inferenceSource: NONEMissing Firebase cloud/App Check configuration: VITE_FIREBASE_API_KEY, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID, VITE_FIREBASE_RECAPTCHA_ENTERPRISE_SITE_KEY. Configure .env.local (or session config in Capability Gate) to enable ONLY_IN_CLOUD synthesis."
+    }
+  },
+  "onDeviceInternalsSnapshot": "\n On-Device Internals \n Tools \n Event Logs \n Broker State \n Device performance class: Error \n Model directory \n Load\n Load Default\n Use ChromeOS Platform Model\n Highest Quality \n Fastest Inference \n Context options (current size: 0 words)\n Context \nAdd \n New session\n Top K \n Temperature \n Input \n Add image\n Add audio\n Execute\n Cancel\n Event Logs \nDump \n Time \n Source Location \n Log Message \n Broker Properties \n Broker Type \n ManifestBrokerState \n Performance Class \n ServiceCrash \n Possible Capabilities \n Image \n Manifest Path \n <REPO_ROOT>\\evidence\\local-debug\\chrome-gemma4-ready-profile\\OptimizationGuideModelsManifest\\1.20261108.2 \n Manifest Loaded \n true \n Model crash count (current/maximum):\n 4 / 3 \nReset \n View global crash reports (chrome://crashes) \n Manifest Criteria \n Enabled by feature flag \n true \n Enabled by enterprise policy \n true \n Enabled by user setting \n true \n Enough VRAM \n false (0 MiB actual, 3000 MiB required) \n Device Capable \n true \n Enough disk space to install \n true (63238 MiB available, 20480 MiB required) \n Enough disk space to retain \n true (63238 MiB available, 5120 MiB required) \n Assets \n Name \n Version \n State \n Progress \n Error \n laya_ml_wint8_component \n 2026.10.26.748 \n Not Installed \n 0% \n None \n nano_v3_cpu_component \n 2025.8.21.1028 \n Ready \n 100% \n None \n proofreader_small_expert_model_component \n 2026.6.3.1603 \n Not Installed \n 0% \n None \n gemma4_component \n 2026.11.3.1140 \n Not Installed \n 0% \n None \n summarizer_small_expert_model_component \n 2026.6.3.1604 \n Not Installed \n 0% \n None \n laya_en_wint8_component \n 2026.10.26.748 \n Not Installed \n 0% \n None \n Use Cases \n Name \n Requested \n Unavailable Reason \n compose \n Not Supported \n history_query_intent \n Not Supported \n history_search \n Not Supported \n laya_en_wint8 \n Not Supported \n laya_ml_wint8 \n Not Supported \n permissions_ai \n Not Supported \n prompt_api \n Not Supported \n prompt_api_gemma4 \n Not Supported \n proofreader_api \n Not Supported \n scam_detection \n Not Supported \n speech_recognition \n Not Supported \n speech_recognition_small_expert_model \n Not Supported \n summarizer_api \n Not Supported \n summarizer_gemma4 \n Not Supported \n summarizer_small_expert_model \n Not Supported \n test \n Not Supported \n writing_assistance_api \n Not Supported \n writing_assistance_api_gemma4 \n Not Supported \n Models \n Name \n Folder Size \n Weights Path \n Backend Type \n gemma4_cpu_model \n 0 MiB \n CPU \n laya_en_wint8 \n 0 MiB \n CPU \n laya_ml_wint8 \n 0 MiB \n CPU \n nano_v3_cpu_model \n 2,730.3 MiB \n <REPO_ROOT>\\evidence\\local-debug\\chrome-gemma4-ready-profile\\OptGuideOnDeviceModel\\2025.8.21.1028\\weights.bin \n CPU \n proofreader_small_expert_model \n 0 MiB \n CPU \n summarizer_small_expert_model \n 0 MiB \n CPU \n Uninstall Models\n "
+}
