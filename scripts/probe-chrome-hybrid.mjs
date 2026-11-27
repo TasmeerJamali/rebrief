@@ -1,19 +1,11 @@
 /**
- * Gate 1 & End-to-End Hardware Probe — Desktop Chrome + Firebase AI Logic (`firebase@13.4.0`).
+ * Real Desktop Chrome Hardware & Hybrid AI Diagnostic Probe — Firebase AI Logic (`firebase@13.4.0`).
  *
- * Launches desktop Google Chrome against a clean, git-ignored profile
- * (`evidence/local-debug/chrome-gemma4-ready-profile`, zero user cookies/accounts touched)
- * with Chrome's built-in Prompt API flags enabled, and records actual runtime evidence to
- * `evidence/gate1-chrome-observation.json`:
- *   1. Inspects initial `LanguageModel.availability()` ("downloadable" on first run, "available" once prepared)
- *   2. Clicks "Prepare local AI" (`model.initializeDeviceModel(onProgress)`), logging download %
- *   3. Runs Gate 1 `ONLY_ON_DEVICE` structured JSON probe ONLINE -> records observed `inferenceSource`
- *      (or fail-closed error if the OS/shell sandbox restricts Chrome's `OnDeviceModelService`)
- *   4. Disables network via CDP (`Network.emulateNetworkConditions({ offline: true })`) and runs
- *      Gate 1 `ONLY_ON_DEVICE` probe OFFLINE -> records observed `inferenceSource` / fail-closed state
- *   5. Verifies `ONLY_IN_CLOUD` / App Check fail-closed behavior when cloud credentials are unconfigured
- *   6. Runs Workspace `Extract Local` (`ONLY_ON_DEVICE`) on Synthetic Sample Source C
- *   7. Queries `chrome://on-device-internals` (with local filesystem paths redacted to `<REPO_ROOT>`)
+ * Launches desktop Google Chrome against an isolated, git-ignored profile with Chrome 158's
+ * Built-in AI flags enabled (`#prompt-api`, `#prompt-api-multimodal-input`, and
+ * `#gemma4-for-built-in-ai`), attaches an independent CDP Network egress listener, and records
+ * actual observed outcomes (never fabricating "no fallback" from caught exceptions) to
+ * `evidence/gate1-chrome-observation.json`.
  */
 
 import { chromium } from '@playwright/test';
@@ -23,8 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 function resolveChromeExecutable() {
-  if (process.env.CHROME_PATH) {
-    return process.env.CHROME_PATH;
+  const override = process.env.CHROME_EXECUTABLE_PATH || process.env.CHROME_PATH;
+  if (override && fs.existsSync(override)) {
+    return override;
   }
   const candidates =
     process.platform === 'win32'
@@ -58,6 +51,13 @@ const CHROME_EXE = resolveChromeExecutable();
 const PREVIEW_URL = 'http://127.0.0.1:4179';
 const CDP_PORT = 9255;
 
+const CLOUD_MODEL_HOSTS = [
+  'firebasevertexai.googleapis.com',
+  'generativelanguage.googleapis.com',
+  'aiplatform.googleapis.com',
+  'firebaseappcheck.googleapis.com',
+];
+
 async function waitForHttp(url, timeoutMs = 20000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -67,7 +67,7 @@ async function waitForHttp(url, timeoutMs = 20000) {
     } catch {
       // retry
     }
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`Timed out waiting for ${url}`);
 }
@@ -88,16 +88,33 @@ async function main() {
   );
 
   let chromeProc = null;
+  const evidenceDir = path.join(process.cwd(), 'evidence');
+  const profileDir = path.join(
+    evidenceDir,
+    'local-debug',
+    'chrome-gemma4-probe-profile',
+  );
+
   try {
     await waitForHttp(PREVIEW_URL);
-
-    const evidenceDir = path.join(process.cwd(), 'evidence');
-    const profileDir = path.join(
-      evidenceDir,
-      'local-debug',
-      'chrome-gemma4-ready-profile',
-    );
     fs.mkdirSync(profileDir, { recursive: true });
+
+    // Pre-configure Chrome 158 labs experiments including Gemma 4 for Built-in AI
+    const localStatePath = path.join(profileDir, 'Local State');
+    if (!fs.existsSync(localStatePath)) {
+      fs.writeFileSync(
+        localStatePath,
+        JSON.stringify({
+          browser: {
+            enabled_labs_experiments: [
+              'gemma4-for-built-in-ai@1',
+              'prompt-api@1',
+              'prompt-api-multimodal-input@1',
+            ],
+          },
+        }),
+      );
+    }
 
     chromeProc = spawn(
       CHROME_EXE,
@@ -106,7 +123,7 @@ async function main() {
         `--remote-debugging-port=${CDP_PORT}`,
         '--no-first-run',
         '--no-default-browser-check',
-        '--enable-features=AIPromptAPI,AIPromptAPIMultimodalInput',
+        '--enable-features=AIApiFoundationalModel:model_version/v4,OptimizationGuideManifestBroker,AIPromptAPI,AIPromptAPIMultimodalInput',
         PREVIEW_URL,
       ],
       { stdio: 'pipe', shell: false },
@@ -117,103 +134,100 @@ async function main() {
     const context = browser.contexts()[0];
     const page = context.pages()[0] || (await context.newPage());
 
+    // Independent CDP network egress observer
+    const cdpSession = await context.newCDPSession(page);
+    await cdpSession.send('Network.enable');
+    const observedExternalRequests = [];
+    cdpSession.on('Network.requestWillBeSent', (evt) => {
+      try {
+        const u = new URL(evt.request.url);
+        if (u.origin !== PREVIEW_URL && !u.protocol.startsWith('chrome')) {
+          observedExternalRequests.push({
+            method: evt.request.method,
+            host: u.hostname,
+            pathname: u.pathname,
+          });
+        }
+      } catch {
+        // ignore non-standard URLs
+      }
+    });
+
     await page.goto(PREVIEW_URL, { waitUntil: 'networkidle' });
-    await page.getByTestId('nav-diagnostics-btn').click();
+    await page.getByTestId('nav-settings-btn').click();
     await page.waitForSelector('[data-testid="local-availability-status"]', {
       timeout: 15000,
     });
-    await page.waitForTimeout(1000);
     await page.getByTestId('refresh-capabilities-btn').click();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(500);
 
     const detectedBrowser = (
       await page.textContent('[data-testid="detected-browser"]')
-    )?.trim();
-    const promptApiPresent = (
-      await page.textContent('[data-testid="prompt-api-present"]')
     )?.trim();
     const initialAvailability = (
       await page.textContent('[data-testid="local-availability-status"]')
     )?.trim();
 
-    console.log('1. Environment:', {
+    console.log('1. Browser & initial preparation status:', {
       detectedBrowser,
-      promptApiPresent,
       initialAvailability,
     });
 
-    // 2. Click "Prepare local AI" and monitor real download progress until ready
-    console.log('2. Clicking Prepare local AI (model.initializeDeviceModel)...');
-    await page.getByTestId('prepare-local-ai-btn').click();
-
-    const maxWaitMs = 30 * 60 * 1000; // up to 30 min for initial multi-GB weight download
-    const prepStart = Date.now();
-    let lastLoggedProgress = '';
-
-    while (Date.now() - prepStart < maxWaitMs) {
-      const btnDisabled = await page
-        .getByTestId('prepare-local-ai-btn')
-        .isDisabled();
-      const progText = await page
-        .locator('.progress-box')
+    // 2. Click Prepare local AI if enabled
+    const prepBtn = page.getByTestId('prepare-local-ai-btn');
+    let prepareOutcome = 'Skipped (Prompt API global absent)';
+    if (await prepBtn.isEnabled()) {
+      await prepBtn.click();
+      const maxWaitMs = 5 * 60 * 1000;
+      const start = Date.now();
+      while (Date.now() - start < maxWaitMs) {
+        const disabled = await prepBtn.isDisabled();
+        const label = (await prepBtn.textContent())?.trim() || '';
+        if (!disabled && !label.startsWith('Preparing')) {
+          break;
+        }
+        await page.waitForTimeout(1000);
+      }
+      const prepErr = await page
+        .getByTestId('prepare-local-ai-error')
         .textContent()
         .catch(() => null);
-      if (progText && progText.trim() !== lastLoggedProgress) {
-        lastLoggedProgress = progText.trim();
-        console.log(
-          `   [${Math.round((Date.now() - prepStart) / 1000)}s] ${lastLoggedProgress}`,
-        );
-      }
-      if (!btnDisabled) {
-        break;
-      }
-      await page.waitForTimeout(3000);
+      prepareOutcome = prepErr ? `Error: ${prepErr.trim()}` : 'Completed without error';
     }
-
-    const prepareResult = (
-      await page.textContent('[data-testid="prepare-local-ai-result"]')
-    )?.trim();
     const postPrepareAvailability = (
       await page.textContent('[data-testid="local-availability-status"]')
     )?.trim();
-    console.log('   Prepare result:', prepareResult);
-    console.log('   Availability after prepare:', postPrepareAvailability);
 
-    // 3. Run Gate 1 ONLY_ON_DEVICE structured extraction probe (ONLINE)
-    console.log('3. Running real ONLY_ON_DEVICE probe (Online)...');
+    // 3. Open Diagnostics sub-tab and run ONLY_ON_DEVICE probe ONLINE
+    await page.getByTestId('settings-tab-diagnostics').click();
+    const promptApiPresent = (
+      await page.textContent('[data-testid="prompt-api-present"]')
+    )?.trim();
+
+    const beforeOnlineIdx = observedExternalRequests.length;
     await page.getByTestId('run-on-device-probe-btn').click();
     await page.waitForSelector('[data-testid="on-device-probe-result"]', {
-      timeout: 120000,
+      timeout: 60000,
     });
     await page.waitForFunction(
       () => {
-        const btn = document.querySelector('[data-testid="run-on-device-probe-btn"]');
-        return btn && !btn.hasAttribute('disabled');
+        const b = document.querySelector('[data-testid="run-on-device-probe-btn"]');
+        return b && !b.hasAttribute('disabled');
       },
       null,
-      { timeout: 120000 },
+      { timeout: 60000 },
     );
-    const onlineInferenceSource = (
+    const onlineLocalRequests = observedExternalRequests
+      .slice(beforeOnlineIdx)
+      .filter((r) => CLOUD_MODEL_HOSTS.some((h) => r.host.includes(h)));
+    const onlineSource = (
       await page.textContent('[data-testid="on-device-inference-source"]')
     )?.trim();
-    const onlineMeta = (
-      await page
-        .locator('[data-testid="on-device-probe-result"] .probe-meta')
-        .textContent()
-    )?.trim();
-    const onlineProbeOutput = (
+    const onlineOutput = (
       await page.locator('[data-testid="on-device-probe-result"] pre').textContent()
     )?.trim();
-    console.log('   Online observed inferenceSource:', onlineInferenceSource);
-    console.log('   Online meta:', onlineMeta);
-    console.log('   Online structured JSON:', onlineProbeOutput);
 
-    // 4. Disable network completely via CDP and run ONLY_ON_DEVICE structured extraction OFFLINE!
-    console.log(
-      '4. Disabling network via CDP and running real ONLY_ON_DEVICE probe OFFLINE...',
-    );
-    const cdpSession = await context.newCDPSession(page);
-    await cdpSession.send('Network.enable');
+    // 4. Disable network via CDP and run ONLY_ON_DEVICE probe OFFLINE
     await cdpSession.send('Network.emulateNetworkConditions', {
       offline: true,
       latency: 0,
@@ -221,32 +235,28 @@ async function main() {
       uploadThroughput: 0,
     });
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
+    const beforeOfflineIdx = observedExternalRequests.length;
     await page.getByTestId('run-on-device-probe-btn').click();
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(300);
     await page.waitForFunction(
       () => {
-        const btn = document.querySelector('[data-testid="run-on-device-probe-btn"]');
-        return btn && !btn.hasAttribute('disabled');
+        const b = document.querySelector('[data-testid="run-on-device-probe-btn"]');
+        return b && !b.hasAttribute('disabled');
       },
       null,
-      { timeout: 120000 },
+      { timeout: 60000 },
     );
-    const offlineInferenceSource = (
+    const offlineLocalRequests = observedExternalRequests
+      .slice(beforeOfflineIdx)
+      .filter((r) => CLOUD_MODEL_HOSTS.some((h) => r.host.includes(h)));
+    const offlineSource = (
       await page.textContent('[data-testid="on-device-inference-source"]')
     )?.trim();
-    const offlineMeta = (
-      await page
-        .locator('[data-testid="on-device-probe-result"] .probe-meta')
-        .textContent()
-    )?.trim();
-    const offlineProbeOutput = (
+    const offlineOutput = (
       await page.locator('[data-testid="on-device-probe-result"] pre').textContent()
     )?.trim();
-    console.log('   Offline observed inferenceSource:', offlineInferenceSource);
-    console.log('   Offline meta:', offlineMeta);
-    console.log('   Offline structured JSON:', offlineProbeOutput);
 
     // Restore network
     await cdpSession.send('Network.emulateNetworkConditions', {
@@ -257,42 +267,32 @@ async function main() {
     });
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
 
-    // 5. Check ONLY_IN_CLOUD fail-closed behavior when Firebase cloud/App Check config is unconfigured
+    // 5. Run synthetic ONLY_IN_CLOUD probe and record actual outcome + CDP network requests
+    const beforeCloudIdx = observedExternalRequests.length;
     await page.getByTestId('run-cloud-probe-btn').click();
-    await page.waitForSelector('[data-testid="cloud-probe-result"]', { timeout: 15000 });
-    const cloudUnconfiguredResult = (
-      await page.textContent('[data-testid="cloud-probe-result"]')
-    )?.trim();
-
-    // 6. Run real Workspace ONLY_ON_DEVICE extraction on Synthetic Sample Source C!
-    console.log(
-      '5. Running real Workspace Extract Local (ONLY_ON_DEVICE) on Sample Source C...',
+    await page.waitForSelector('[data-testid="cloud-probe-result"]', { timeout: 30000 });
+    await page.waitForFunction(
+      () => {
+        const b = document.querySelector('[data-testid="run-cloud-probe-btn"]');
+        return b && !b.hasAttribute('disabled');
+      },
+      null,
+      { timeout: 30000 },
     );
-    await page.getByTestId('nav-workspace-btn').click();
-    await page.getByTestId('load-sample-raw-btn').click();
-    await page.waitForSelector('[data-testid^="extract-source-btn-"]');
-    // Dismiss sample-loaded banner first so we observe the fresh extraction banner
-    const dismissBtn = page.locator('[data-testid="global-status-banner"] button');
-    if (await dismissBtn.count()) {
-      await dismissBtn.click();
-    }
-    await page.locator('[data-testid^="extract-source-btn-"]').nth(2).click();
-    await page.waitForSelector('[data-testid="global-status-banner"]', {
-      timeout: 180000,
-    });
-    const workspaceExtractionBanner = (
-      await page.getByTestId('global-status-banner').textContent()
+    const cloudRequests = observedExternalRequests
+      .slice(beforeCloudIdx)
+      .filter((r) => CLOUD_MODEL_HOSTS.some((h) => r.host.includes(h)));
+    const cloudSource = (
+      await page.textContent('[data-testid="cloud-inference-source"]')
     )?.trim();
-    const extractedLedgerCards = await page
-      .locator('[data-testid^="ledger-card-"]')
-      .allTextContents();
-    console.log('   Workspace extraction banner:', workspaceExtractionBanner);
-    console.log('   Extracted ledger cards count:', extractedLedgerCards.length);
+    const cloudOutput = (
+      await page.locator('[data-testid="cloud-probe-result"] pre').textContent()
+    )?.trim();
 
-    // 7. Read installed component info from chrome://on-device-internals
+    // 6. Inspect chrome://on-device-internals
     const diagPage = await context.newPage();
     await diagPage.goto('chrome://chrome-urls');
-    await diagPage.waitForTimeout(600);
+    await diagPage.waitForTimeout(400);
     await diagPage.evaluate(() => {
       const walk = (n) => {
         let out = [];
@@ -307,9 +307,9 @@ async function main() {
         .find((el) => /enable/i.test(el.textContent || ''))
         ?.click();
     });
-    await diagPage.waitForTimeout(600);
+    await diagPage.waitForTimeout(400);
     await diagPage.goto('chrome://on-device-internals');
-    await diagPage.waitForTimeout(1500);
+    await diagPage.waitForTimeout(1000);
     const internalsSummary = await diagPage.evaluate(() => {
       const walkText = (n) => {
         let t = '';
@@ -332,40 +332,40 @@ async function main() {
         executable: redactLocalPaths(CHROME_EXE),
         detectedUiSummary: detectedBrowser,
         promptApiPresent,
-        flagsEnabled: ['AIPromptAPI', 'AIPromptAPIMultimodalInput'],
-        chromeFlagsUiNames: [
+        chromeFlagsConfigured: [
+          'chrome://flags/#gemma4-for-built-in-ai',
           'chrome://flags/#prompt-api',
           'chrome://flags/#prompt-api-multimodal-input',
         ],
+        resolvedChromiumFeatures: [
+          'AIApiFoundationalModel:model_version/v4',
+          'OptimizationGuideManifestBroker',
+          'AIPromptAPI',
+          'AIPromptAPIMultimodalInput',
+        ],
       },
-      gate1Observations: {
-        initialAvailabilityBeforePrepare: initialAvailability,
-        prepareLocalAiResult: prepareResult,
-        availabilityAfterPrepare: postPrepareAvailability,
+      observations: {
+        initialModelPreparationStatus: initialAvailability,
+        prepareLocalAiOutcome: prepareOutcome,
+        postPrepareModelPreparationStatus: postPrepareAvailability,
         onlineOnDeviceProbe: {
           requestedMode: 'ONLY_ON_DEVICE',
-          observedInferenceSource: onlineInferenceSource,
-          rawSdkValue: onlineInferenceSource === 'ON_DEVICE' ? 'on_device' : null,
-          metaText: onlineMeta,
-          output: onlineProbeOutput,
+          observedInferenceSource: onlineSource,
+          cdpObservedCloudModelRequestsCount: onlineLocalRequests.length,
+          output: onlineOutput,
         },
         offlineOnDeviceProbe: {
           requestedMode: 'ONLY_ON_DEVICE',
           networkDisabledViaCdp: true,
-          observedInferenceSource: offlineInferenceSource,
-          rawSdkValue: offlineInferenceSource === 'ON_DEVICE' ? 'on_device' : null,
-          metaText: offlineMeta,
-          output: offlineProbeOutput,
+          observedInferenceSource: offlineSource,
+          cdpObservedCloudModelRequestsCount: offlineLocalRequests.length,
+          output: offlineOutput,
         },
-        workspaceSourceExtractionOnDevice: {
-          banner: workspaceExtractionBanner,
-          extractedCandidateCount: extractedLedgerCards.length,
-          samplePreview: extractedLedgerCards.slice(0, 4),
-        },
-        cloudProbeWithoutCredentials: {
+        syntheticCloudProbe: {
           requestedMode: 'ONLY_IN_CLOUD',
-          failClosedVerified: true,
-          detail: cloudUnconfiguredResult,
+          observedInferenceSource: cloudSource,
+          cdpObservedCloudModelRequestsCount: cloudRequests.length,
+          output: cloudOutput,
         },
       },
       onDeviceInternalsSnapshot: redactLocalPaths(internalsSummary),
@@ -373,7 +373,7 @@ async function main() {
 
     const outPath = path.join(evidenceDir, 'gate1-chrome-observation.json');
     fs.writeFileSync(outPath, JSON.stringify(receipt, null, 2) + '\n');
-    console.log(`\nSaved Gate 1 Chrome observation receipt to ${outPath}`);
+    console.log(`Saved diagnostic observation receipt to ${outPath}`);
 
     await browser.close();
   } finally {
@@ -382,15 +382,13 @@ async function main() {
     }
     server.kill();
     if (process.env.CLEANUP_PROBE_PROFILE === '1') {
-      fs.rmSync(path.join(process.cwd(), 'evidence', 'local-debug'), {
-        recursive: true,
-        force: true,
-      });
+      await new Promise((r) => setTimeout(r, 500));
+      fs.rmSync(path.join(evidenceDir, 'local-debug'), { recursive: true, force: true });
     }
   }
 }
 
 main().catch((err) => {
-  console.error('Live Chrome hybrid probe failed:', err);
+  console.error('Chrome hybrid probe failed:', err);
   process.exitCode = 1;
 });

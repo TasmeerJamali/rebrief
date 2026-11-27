@@ -1,9 +1,16 @@
-// Minimal offline application-shell Service Worker for Rebrief.
-// Strictly caches same-origin static shell assets only.
+// Offline application-shell Service Worker for Rebrief.
+// Precaches built static application-shell assets (HTML, CSS, JS, manifest, icon) during install
+// so first-visit offline reload works without an intermediate online reload.
 // NEVER intercepts or caches Firebase AI Logic, Gemini API, App Check, or reCAPTCHA requests.
 
-const CACHE_NAME = 'rebrief-shell-v1';
-const CORE_SHELL_URLS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = '__REBRIEF_CACHE_NAME__';
+const PRECACHE_URLS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  /* __REBRIEF_BUILT_ASSETS__ */
+];
 
 const NEVER_CACHE_HOST_PATTERNS = [
   'googleapis.com',
@@ -11,9 +18,15 @@ const NEVER_CACHE_HOST_PATTERNS = [
   'firebaseappcheck.googleapis.com',
   'firebaseinstallations.googleapis.com',
   'generativelanguage.googleapis.com',
+  'aiplatform.googleapis.com',
   'google.com',
   'gstatic.com',
+  'recaptcha.net',
 ];
+
+function resolveCacheName() {
+  return CACHE_NAME.includes('__REBRIEF_CACHE_NAME__') ? 'rebrief-shell-dev-v2' : CACHE_NAME;
+}
 
 function isBlockedFromCache(url) {
   if (url.origin !== self.location.origin) {
@@ -26,31 +39,42 @@ function isBlockedFromCache(url) {
   if (url.pathname.startsWith('/__/') || url.pathname.startsWith('/api/')) {
     return true;
   }
+  if (url.pathname === '/sw.js') {
+    return true;
+  }
   return false;
 }
 
 self.addEventListener('install', (event) => {
+  const activeCacheName = resolveCacheName();
   event.waitUntil(
     caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_SHELL_URLS))
+      .open(activeCacheName)
+      .then((cache) => cache.addAll(PRECACHE_URLS))
       .then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener('activate', (event) => {
+  const activeCacheName = resolveCacheName();
   event.waitUntil(
     caches
       .keys()
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => key.startsWith('rebrief-shell-') && key !== activeCacheName)
             .map((key) => caches.delete(key)),
         ),
       )
       .then(() => self.clients.claim()),
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('fetch', (event) => {
@@ -64,39 +88,40 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests fall back to cached index.html when offline
+  const activeCacheName = resolveCacheName();
+
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
           if (response && response.ok && response.type === 'basic') {
             const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone));
+            caches.open(activeCacheName).then((cache) => cache.put('/index.html', clone));
           }
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match('/index.html');
+          const cached =
+            (await caches.match('/index.html', { cacheName: activeCacheName })) ||
+            (await caches.match('/index.html'));
           return cached || Response.error();
         }),
     );
     return;
   }
 
-  // Static build assets (/assets/*, icons, manifest): cache-first with network populate
   event.respondWith(
     caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.ok && response.type === 'basic' && url.pathname !== '/sw.js') {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
+      if (cached) {
+        return cached;
+      }
+      return fetch(request).then((response) => {
+        if (response && response.ok && response.type === 'basic') {
+          const clone = response.clone();
+          caches.open(activeCacheName).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      });
     }),
   );
 });

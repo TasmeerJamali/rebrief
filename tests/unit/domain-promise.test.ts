@@ -26,6 +26,7 @@ import {
   evaluateSnapshotFreshness,
   formatHandoffManifestJson,
   formatHandoffMarkdown,
+  verifySnapshotContentIntegrity,
 } from '../../src/domain/handoff';
 import {
   createSyntheticSampleWorkspaceBundle,
@@ -128,16 +129,20 @@ describe('Rebrief Domain & Hybrid Privacy Promises', () => {
     const bRecords = replaced.nextState.records.filter((r) => r.sourceId === sourceB.id);
     expect(bRecords.every((r) => r.lifecycleState === 'needs_review')).toBe(true);
 
-    // Stored handoff snapshot immediately loses current status
+    // Stored historical snapshot stays immutable (coherent content hash), while live freshness immediately evaluates to needs_review
     const storedSnap = replaced.nextState.snapshots[0]!;
-    expect(storedSnap.freshness).toBe('needs_review');
+    expect(await verifySnapshotContentIntegrity(storedSnap)).toBe(true);
     const liveFreshness = evaluateSnapshotFreshness({
-      snapshot: initialSnapshot,
+      snapshot: storedSnap,
+      workspace: replaced.nextState.workspace,
       sources: replaced.nextState.sources,
+      revisions: replaced.nextState.revisions,
       records: replaced.nextState.records,
     });
     expect(liveFreshness.freshness).toBe('needs_review');
-    expect(formatHandoffMarkdown(storedSnap)).toContain('NEEDS REVIEW — STALE SNAPSHOT');
+    expect(formatHandoffMarkdown(storedSnap, liveFreshness)).toContain(
+      'NEEDS REVIEW — STALE SNAPSHOT',
+    );
 
     // Prior exported JSON manifest comparison detects the revised Source B hash
     const priorManifestJson = formatHandoffManifestJson(initialSnapshot);
@@ -159,6 +164,7 @@ describe('Rebrief Domain & Hybrid Privacy Promises', () => {
     const reaffirmed = acceptEvidenceRecord({
       record: chromeDecisionStale,
       actorLabel: 'Tasmeer',
+      sourceForValidation: updatedSourceB,
       revisionForValidation: replaced.newRevision,
     });
     expect(reaffirmed.lifecycleState).toBe('accepted');

@@ -1,7 +1,9 @@
 import { canonicalJson, createStableId, deepFreeze, sha256Hex } from './crypto';
 import { MalformedModelOutputError } from './evidence';
+import { isRecordBackingEligible } from './freshness';
 import type {
   ApprovalPacket,
+  ApprovedRecordBasisEntry,
   CloudContinuationProposal,
   CloudProposedAction,
   EvidenceRecord,
@@ -28,7 +30,8 @@ export const DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS = [
 ].join(' ');
 
 /**
- * Builds an outgoing packet draft strictly from user-accepted AND explicitly selected records.
+ * Builds an outgoing packet draft strictly from user-confirmed AND explicitly selected records
+ * backed by an active source's current revision.
  * Unselected records and raw source texts NEVER enter this draft.
  */
 export function buildOutgoingPacketDraft(params: {
@@ -40,35 +43,47 @@ export function buildOutgoingPacketDraft(params: {
   includeSourceTitles?: boolean;
   includeQuotations?: boolean;
   customInstructions?: string;
+  goalOverride?: string;
+  itemOverrides?: Readonly<Record<string, Partial<Pick<OutgoingPacketItem, 'statement' | 'rationale' | 'sourceTitle' | 'quotation'>>>>;
 }): OutgoingPacketDraft {
   const includeTitles = params.includeSourceTitles ?? true;
   const includeQuotes = params.includeQuotations ?? true;
 
   const eligibleItems: OutgoingPacketItem[] = [];
   for (const record of params.records) {
-    // Only accepted records explicitly selected by the user may enter the cloud draft
     if (record.lifecycleState !== 'accepted') {
       continue;
     }
     if (!params.selectedRecordIds.has(record.id)) {
       continue;
     }
-    const source = params.sourcesById.get(record.sourceId);
-    const revision = params.revisionsById.get(record.sourceRevisionId);
-    if (!source || source.status === 'deleted' || !revision) {
+    if (!isRecordBackingEligible(record, params.sourcesById, params.revisionsById)) {
       continue;
     }
+    const source = params.sourcesById.get(record.sourceId)!;
+    const revision = params.revisionsById.get(record.sourceRevisionId)!;
+    const override = params.itemOverrides?.[record.id];
 
     eligibleItems.push({
       recordId: record.id,
       type: record.type,
-      statement: record.statement,
-      rationale: record.rationale,
+      statement:
+        override?.statement !== undefined ? override.statement : record.statement,
+      rationale:
+        override?.rationale !== undefined ? override.rationale : record.rationale,
       sourceId: source.id,
       sourceRevisionId: revision.id,
       sourceRevisionHash: revision.contentHash,
-      sourceTitle: includeTitles ? source.title : null,
-      quotation: includeQuotes ? record.quotation : null,
+      sourceTitle: includeTitles
+        ? override?.sourceTitle !== undefined
+          ? override.sourceTitle
+          : source.title
+        : null,
+      quotation: includeQuotes
+        ? override?.quotation !== undefined
+          ? override.quotation
+          : record.quotation
+        : null,
       taskStatus: record.taskStatus,
     });
   }
@@ -76,8 +91,10 @@ export function buildOutgoingPacketDraft(params: {
   return {
     workspaceId: params.workspace.id,
     systemInstructions:
-      params.customInstructions?.trim() || DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS,
-    goal: params.workspace.goal,
+      params.customInstructions !== undefined
+        ? params.customInstructions.trim() || DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS
+        : DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS,
+    goal: params.goalOverride !== undefined ? params.goalOverride : params.workspace.goal,
     items: eligibleItems,
   };
 }
@@ -139,7 +156,7 @@ export async function createApprovalPacket(params: {
 }): Promise<ApprovalPacket> {
   if (params.draft.items.length === 0) {
     throw new ApprovalInvalidatedError(
-      'Select at least one accepted record before approving a cloud continuation packet.',
+      'Select at least one confirmed item before approving content for the cloud model.',
     );
   }
   const now = params.nowIso ?? new Date().toISOString();
@@ -189,7 +206,7 @@ export async function verifyApprovalPacketIntegrity(
     throw new ApprovalInvalidatedError('Missing valid ApprovalPacket signature.');
   }
   if (packet.items.length === 0 || packet.allowedRecordIds.length === 0) {
-    throw new ApprovalInvalidatedError('ApprovalPacket contains zero approved items.');
+    throw new ApprovalInvalidatedError('Approved content contains zero eligible items.');
   }
 
   const recomputedPrompt = renderApprovedPrompt({
@@ -201,7 +218,7 @@ export async function verifyApprovalPacketIntegrity(
 
   if (recomputedPrompt !== packet.renderedPrompt) {
     throw new ApprovalInvalidatedError(
-      'ApprovalPacket rendered prompt no longer matches packet fields; approval invalidated.',
+      'Approved prompt no longer matches packet fields. Review and approve again.',
     );
   }
 
@@ -217,24 +234,69 @@ export async function verifyApprovalPacketIntegrity(
 
   if (recomputedHash !== packet.packetHash) {
     throw new ApprovalInvalidatedError(
-      'ApprovalPacket hash mismatch detected; outgoing content was modified after approval.',
+      'ApprovalPacket hash mismatch detected; outgoing content changed after approval.',
     );
   }
 
   if (currentDraft) {
+    if (currentDraft.workspaceId !== packet.workspaceId) {
+      throw new ApprovalInvalidatedError(
+        'Active project changed since content was approved. Review and approve again.',
+      );
+    }
     const currentRendered = renderApprovedPrompt(currentDraft);
     const currentHash = await computeDraftPacketHash(currentDraft, currentRendered);
     if (currentHash !== packet.packetHash) {
       throw new ApprovalInvalidatedError(
-        'Outgoing draft was edited after approval. Re-approve the updated packet before sending.',
+        'Content changed. Review and approve again before sending to cloud.',
       );
     }
   }
 }
 
 /**
- * Heuristic assistive pattern check (emails, key-like tokens, private URLs, phone numbers).
- * Explicit product boundary: this is an assistive review aid, NOT automatic anonymization.
+ * Verifies before dispatch and before any retry that every record in ApprovalPacket
+ * remains confirmed and backed by the same active current source revision in the workspace.
+ */
+export function verifyApprovalPacketWorkspaceEligibility(params: {
+  packet: ApprovalPacket;
+  workspace: Workspace;
+  sources: readonly Source[];
+  revisions: readonly SourceRevision[];
+  records: readonly EvidenceRecord[];
+}): void {
+  if (params.packet.workspaceId !== params.workspace.id) {
+    throw new ApprovalInvalidatedError(
+      'Approved packet belongs to a different project.',
+    );
+  }
+  const sourcesById = new Map(params.sources.map((s) => [s.id, s]));
+  const revisionsById = new Map(params.revisions.map((r) => [r.id, r]));
+  const recordsById = new Map(params.records.map((r) => [r.id, r]));
+
+  for (const item of params.packet.items) {
+    const liveRec = recordsById.get(item.recordId);
+    if (!liveRec || liveRec.lifecycleState !== 'accepted') {
+      throw new ApprovalInvalidatedError(
+        `Included item "${item.statement.slice(0, 50)}" is no longer confirmed. Review and approve again.`,
+      );
+    }
+    if (!isRecordBackingEligible(liveRec, sourcesById, revisionsById)) {
+      throw new ApprovalInvalidatedError(
+        `Supporting source for "${item.statement.slice(0, 50)}" was replaced or deleted. Review and approve again.`,
+      );
+    }
+    if (liveRec.sourceRevisionId !== item.sourceRevisionId) {
+      throw new ApprovalInvalidatedError(
+        `Supporting revision for "${item.statement.slice(0, 50)}" changed since approval. Review and approve again.`,
+      );
+    }
+  }
+}
+
+/**
+ * Heuristic assistive pattern check (emails, key-like tokens, private URLs).
+ * Explicit product boundary: assistive review aid, NOT complete redaction or anonymization.
  */
 export function scanSensitivePatterns(text: string): SensitivePatternWarning[] {
   const warnings: SensitivePatternWarning[] = [];
@@ -244,7 +306,7 @@ export function scanSensitivePatterns(text: string): SensitivePatternWarning[] {
     warnings.push({
       kind: 'email',
       matchPreview: m,
-      message: `Contains email-like address "${m}". Confirm you intend to transmit it.`,
+      message: `Email-like string "${m}" appears in outgoing content.`,
     });
   }
 
@@ -256,7 +318,7 @@ export function scanSensitivePatterns(text: string): SensitivePatternWarning[] {
     warnings.push({
       kind: 'api_key_or_token',
       matchPreview: m.slice(0, 28) + (m.length > 28 ? '…' : ''),
-      message: 'Contains an API-key, token, or secret-like pattern. Redact before cloud transmission.',
+      message: 'Possible key, token, or secret pattern detected.',
     });
   }
 
@@ -266,7 +328,7 @@ export function scanSensitivePatterns(text: string): SensitivePatternWarning[] {
     warnings.push({
       kind: 'private_url',
       matchPreview: m,
-      message: `Contains local or internal URL "${m}".`,
+      message: `Local or private URL "${m}" appears in outgoing content.`,
     });
   }
 
@@ -283,6 +345,7 @@ export function validateCloudContinuationOutput(params: {
   modelName: string;
   observedInferenceSource: 'ON_DEVICE' | 'IN_CLOUD' | 'UNKNOWN';
   sourceChangedDuringRequest?: boolean;
+  staleReasonOverride?: string | null;
   nowIso?: string;
 }): CloudContinuationProposal {
   const now = params.nowIso ?? new Date().toISOString();
@@ -402,27 +465,45 @@ export function validateCloudContinuationOutput(params: {
   );
 
   const stale = Boolean(params.sourceChangedDuringRequest);
+  const staleReason = stale
+    ? params.staleReasonOverride ??
+      'Project sources or confirmed items changed while cloud suggestions were generating.'
+    : null;
   if (stale) {
     validationNotes.push(
-      'A workspace source changed while the cloud request was in flight; this proposal is marked needs_review and cannot be treated as current.',
+      'Project state changed while the cloud request was in flight; this suggestion is marked needs_review.',
     );
   }
 
-  return {
+  const approvedRecordBasis: ApprovedRecordBasisEntry[] = params.packet.items.map((item) => ({
+    recordId: item.recordId,
+    sourceId: item.sourceId,
+    sourceRevisionId: item.sourceRevisionId,
+    sourceRevisionHash: item.sourceRevisionHash,
+    statement: item.statement,
+    rationale: item.rationale,
+    quotation: item.quotation,
+    taskStatus: item.taskStatus,
+  }));
+
+  return deepFreeze({
     id: createStableId('cprop'),
+    workspaceId: params.packet.workspaceId,
     approvalPacketId: params.packet.id,
     approvalPacketHash: params.packet.packetHash,
+    goalAtApproval: params.packet.goal,
+    includedRecordIds: [...params.packet.allowedRecordIds],
+    approvedRecordBasis,
+    sourceRevisionRefs: params.packet.sourceRevisionRefs.map((r) => ({ ...r })),
     observedInferenceSource: params.observedInferenceSource,
     modelName: params.modelName,
     createdAt: now,
     freshness: stale ? 'needs_review' : 'current',
-    staleReason: stale
-      ? 'Workspace source changed while cloud synthesis request was in flight.'
-      : null,
+    staleReason,
     summary: obj.summary.trim(),
     recommendedNextActions,
     openRisksAndQuestions,
     rejectedReferenceCount,
     validationNotes,
-  };
+  });
 }

@@ -70,7 +70,7 @@ export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
       if (rawSource !== InferenceSource.IN_CLOUD) {
         throw new ClassifiedAiError(
           'EXECUTION_ERROR',
-          `Unexpected inferenceSource "${String(rawSource)}" for ONLY_IN_CLOUD request.`,
+          `Unexpected inferenceSource "${String(rawSource)}" observed after ONLY_IN_CLOUD request.`,
           false,
         );
       }
@@ -85,8 +85,8 @@ export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
 }
 
 /**
- * Gate 1 synthetic cloud probe using ONLY_IN_CLOUD + App Check + structured output.
- * Sends a disclosed static synthetic prompt (zero user workspace data).
+ * Diagnostic synthetic cloud probe using ONLY_IN_CLOUD + App Check + structured output.
+ * Sends a disclosed static synthetic prompt (zero user project data).
  */
 export async function runCapabilityGateCloudProbe(
   runner: CloudModelRunner = createFirebaseOnlyInCloudRunner(),
@@ -154,10 +154,12 @@ export async function runCapabilityGateCloudProbe(
 
 /**
  * Executes ONLY_IN_CLOUD continuation synthesis strictly from an immutable ApprovalPacket.
+ * Rechecks exact packet integrity and workspace eligibility BEFORE initial dispatch and BEFORE any retry.
  */
 export async function synthesizeContinuationFromApprovedPacket(params: {
   packet: ApprovalPacket;
-  currentDraft?: OutgoingPacketDraft;
+  currentDraft?: OutgoingPacketDraft | (() => OutgoingPacketDraft | undefined);
+  assertPacketStillEligible?: () => void;
   signal?: AbortSignal;
   hasWorkspaceChangedDuringRequest?: () => boolean;
   runner?: CloudModelRunner;
@@ -166,8 +168,13 @@ export async function synthesizeContinuationFromApprovedPacket(params: {
   rawSdkInferenceSource: string | null;
   latencyMs: number;
 }> {
-  // 1. Verify ApprovalPacket signature & hash before any network activity
-  await verifyApprovalPacketIntegrity(params.packet, params.currentDraft);
+  const resolveDraft = () =>
+    typeof params.currentDraft === 'function'
+      ? params.currentDraft()
+      : params.currentDraft;
+
+  await verifyApprovalPacketIntegrity(params.packet, resolveDraft());
+  params.assertPacketStillEligible?.();
 
   const runner = params.runner ?? createFirebaseOnlyInCloudRunner();
   const started = performance.now();
@@ -177,8 +184,9 @@ export async function synthesizeContinuationFromApprovedPacket(params: {
     maxAttempts: 2,
     signal: params.signal,
     operation: async () => {
-      // Re-verify packet immutability on every attempt
-      await verifyApprovalPacketIntegrity(params.packet, params.currentDraft);
+      // Re-verify packet immutability and record eligibility before EVERY dispatch/retry
+      await verifyApprovalPacketIntegrity(params.packet, resolveDraft());
+      params.assertPacketStillEligible?.();
 
       const response = await runner.generateCloudStructuredJson({
         renderedPrompt: params.packet.renderedPrompt,

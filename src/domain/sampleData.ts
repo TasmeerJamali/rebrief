@@ -194,6 +194,7 @@ export async function createSyntheticSampleWorkspaceBundle(
       nowIso: '2026-11-12T10:00:00.000Z',
     }),
     actorLabel: 'Project Owner (Sample)',
+    sourceForValidation: srcA,
     revisionForValidation: revA,
     nowIso: '2026-11-12T10:05:00.000Z',
   });
@@ -228,6 +229,7 @@ export async function createSyntheticSampleWorkspaceBundle(
       nowIso: '2026-11-18T11:02:00.000Z',
     }),
     actorLabel: 'Project Owner (Sample)',
+    sourceForValidation: srcB,
     revisionForValidation: revB,
     nowIso: '2026-11-18T11:05:00.000Z',
   });
@@ -246,6 +248,7 @@ export async function createSyntheticSampleWorkspaceBundle(
       nowIso: '2026-11-18T11:04:00.000Z',
     }),
     actorLabel: 'Project Owner (Sample)',
+    sourceForValidation: srcB,
     revisionForValidation: revB,
     nowIso: '2026-11-18T11:06:00.000Z',
   });
@@ -306,6 +309,7 @@ export async function createSyntheticSampleWorkspaceBundle(
       origin: 'on_device_ai',
     },
     actorLabel: 'Project Owner (Sample)',
+    sourceForValidation: srcD,
     revisionForValidation: revD,
     nowIso: '2026-11-26T09:10:00.000Z',
   });
@@ -326,6 +330,7 @@ export async function createSyntheticSampleWorkspaceBundle(
       origin: 'on_device_ai',
     },
     actorLabel: 'Project Owner (Sample)',
+    sourceForValidation: srcD,
     revisionForValidation: revD,
     nowIso: '2026-11-26T09:11:00.000Z',
   });
@@ -362,6 +367,8 @@ export async function createSyntheticSampleWorkspaceBundle(
     priorRecordId: recAAndroid.id,
     replacementRecordId: recBChromeDraft.id,
     actorLabel: 'Project Owner (Sample)',
+    sources,
+    revisions,
     nowIso: '2026-11-18T11:05:00.000Z',
   });
 

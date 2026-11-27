@@ -8,6 +8,11 @@ import {
 import type { EvidenceRecord, Source, SourceRevision } from '../domain/types';
 import { ClassifiedAiError, classifyAiException, withSameModeBoundedRetry } from './errorHandling';
 import {
+  beginEgressObservationWindow,
+  finishEgressObservationWindow,
+  type EgressObservationResult,
+} from './egressObserver';
+import {
   getInitializedOnDeviceAiInstance,
   normalizeSdkInferenceSource,
 } from './firebaseRuntime';
@@ -31,9 +36,8 @@ const TEXT_ONLY_EXPECTED_IO = {
 };
 
 /**
- * Hard privacy guard before touching Firebase AI Logic ONLY_ON_DEVICE.
- * Protects against `@firebase/ai` falling back to cloud when `window.LanguageModel` is undefined
- * (`chromeAdapter === undefined`). Raw source text MUST NEVER leave the device.
+ * Pre-flight guard before constructing or invoking Firebase AI Logic ONLY_ON_DEVICE.
+ * Protects against `@firebase/ai` calling `inCloudCall()` when `window.LanguageModel` is absent.
  */
 async function assertLocalPromptApiAvailable(): Promise<void> {
   const lm = (
@@ -45,7 +49,7 @@ async function assertLocalPromptApiAvailable(): Promise<void> {
   if (!lm || typeof lm.availability !== 'function') {
     throw new ClassifiedAiError(
       'LOCAL_MODEL_UNAVAILABLE',
-      'window.LanguageModel (Chrome Prompt API) is not present in this browser. Raw text will NOT be sent to the cloud; use desktop Chrome 139+ or continue with manual review.',
+      'Chrome built-in Prompt API (window.LanguageModel) is not available in this browser. Add items manually or use desktop Chrome 139+.',
       false,
     );
   }
@@ -54,7 +58,7 @@ async function assertLocalPromptApiAvailable(): Promise<void> {
   if (availability === 'unavailable') {
     throw new ClassifiedAiError(
       'LOCAL_MODEL_UNAVAILABLE',
-      'Chrome reports the on-device language model as "unavailable" on this machine/profile. Check disk space (>=22 GB free), Chrome Prompt API settings, and chrome://on-device-internals.',
+      'Chrome reports the on-device model as unavailable on this profile or device. Check free disk space (>=22 GB), Chrome AI flags, and chrome://on-device-internals, or add items manually.',
       false,
     );
   }
@@ -88,10 +92,9 @@ export function createFirebaseOnDeviceRunner(): OnDeviceModelRunner {
         throw new ClassifiedAiError('ABORTED', 'On-device extraction was cancelled.', false);
       }
 
-      // Convert Firebase Schema instance via JSON round-trip to a plain JSON Schema object
-      // expected by Chrome's native LanguageModel promptOptions.responseConstraint
       const plainJsonConstraint = JSON.parse(JSON.stringify(schema)) as object;
 
+      // Fresh model construction after capability guard
       const ai = getInitializedOnDeviceAiInstance();
       const model = getGenerativeModel(ai, {
         mode: InferenceMode.ONLY_ON_DEVICE,
@@ -111,7 +114,7 @@ export function createFirebaseOnDeviceRunner(): OnDeviceModelRunner {
       if (rawSource !== InferenceSource.ON_DEVICE) {
         throw new ClassifiedAiError(
           'EXECUTION_ERROR',
-          `Privacy invariant violation blocked: expected inferenceSource "${InferenceSource.ON_DEVICE}", observed "${String(rawSource)}".`,
+          `Unexpected response inferenceSource "${String(rawSource)}" received after ONLY_ON_DEVICE call; response discarded. Inspect network egress in Diagnostics.`,
           false,
         );
       }
@@ -136,9 +139,6 @@ export async function prepareLocalOnDeviceModel(
   }
 }
 
-/**
- * Gate 1 tiny real text extraction probe using Firebase AI Logic ONLY_ON_DEVICE.
- */
 export async function runCapabilityGateOnDeviceProbe(
   runner: OnDeviceModelRunner = createFirebaseOnDeviceRunner(),
 ): Promise<{
@@ -147,6 +147,7 @@ export async function runCapabilityGateOnDeviceProbe(
   parsed: { extractedDecision: string; verbatimQuote: string };
   rawText: string;
   latencyMs: number;
+  egress: EgressObservationResult;
 }> {
   const samplePassage =
     'Approved platform note: Build the desktop Chrome web app first so raw notes stay in IndexedDB.';
@@ -157,6 +158,7 @@ export async function runCapabilityGateOnDeviceProbe(
     `SOURCE_TEXT:\n${samplePassage}`,
   ].join('\n');
 
+  const egressWindow = beginEgressObservationWindow();
   const started = performance.now();
   const { text, rawInferenceSource } = await withSameModeBoundedRetry({
     mode: 'ONLY_ON_DEVICE',
@@ -164,6 +166,7 @@ export async function runCapabilityGateOnDeviceProbe(
     operation: () =>
       runner.generateSingleTurnJson(prompt, CAPABILITY_PROBE_ON_DEVICE_SCHEMA),
   });
+  const egress = finishEgressObservationWindow(egressWindow);
 
   let parsedObj: unknown;
   try {
@@ -198,6 +201,7 @@ export async function runCapabilityGateOnDeviceProbe(
     },
     rawText: text,
     latencyMs: Math.round(performance.now() - started),
+    egress,
   };
 }
 
@@ -236,6 +240,7 @@ export interface OnDeviceExtractionReport {
   readonly rejectedCandidateCount: number;
   readonly diagnostics: string[];
   readonly latencyMs: number;
+  readonly egress: EgressObservationResult;
 }
 
 export async function extractCandidatesOnDevice(params: {
@@ -258,6 +263,7 @@ export async function extractCandidatesOnDevice(params: {
     throw new ClassifiedAiError('EXECUTION_ERROR', 'Source revision has no extractable text.', false);
   }
 
+  const egressWindow = beginEgressObservationWindow();
   const started = performance.now();
   const accumulatedRecords: EvidenceRecord[] = [];
   const diagnostics: string[] = [];
@@ -289,6 +295,13 @@ export async function extractCandidatesOnDevice(params: {
       maxAttempts: 2,
       signal: params.signal,
       operation: async () => {
+        if (params.isRevisionStillCurrent && !params.isRevisionStillCurrent()) {
+          throw new ClassifiedAiError(
+            'ABORTED',
+            'Source changed before local extraction attempt; cancelled.',
+            false,
+          );
+        }
         const res = await runner.generateSingleTurnJson(
           prompt,
           ON_DEVICE_EXTRACTION_SCHEMA,
@@ -320,6 +333,8 @@ export async function extractCandidatesOnDevice(params: {
     );
   }
 
+  const egress = finishEgressObservationWindow(egressWindow);
+
   return {
     extractedRecords: accumulatedRecords,
     observedInferenceSource: 'ON_DEVICE',
@@ -328,5 +343,6 @@ export async function extractCandidatesOnDevice(params: {
     rejectedCandidateCount: totalRejected,
     diagnostics,
     latencyMs: Math.round(performance.now() - started),
+    egress,
   };
 }

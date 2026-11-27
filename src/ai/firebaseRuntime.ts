@@ -1,4 +1,9 @@
-import { getApps, initializeApp, type FirebaseApp, type FirebaseOptions } from 'firebase/app';
+import {
+  getApps,
+  initializeApp,
+  type FirebaseApp,
+  type FirebaseOptions,
+} from 'firebase/app';
 import {
   getToken,
   initializeAppCheck,
@@ -27,8 +32,15 @@ export interface BrowserLocalAiEnvironmentReport {
   readonly chromeMajorVersion: number | null;
   readonly userAgentSummary: string;
   readonly hasPromptApiGlobal: boolean;
-  readonly availability: 'available' | 'downloadable' | 'downloading' | 'unavailable' | 'unsupported';
+  readonly availability:
+    | 'available'
+    | 'downloadable'
+    | 'downloading'
+    | 'unavailable'
+    | 'unsupported';
   readonly online: boolean;
+  readonly serviceWorkerControlled: boolean;
+  readonly appShellCachedOffline: boolean;
   readonly cloudConfigured: boolean;
   readonly cloudConfigIssue: string | null;
   readonly appCheckConfigured: boolean;
@@ -37,7 +49,7 @@ export interface BrowserLocalAiEnvironmentReport {
 }
 
 const SESSION_CONFIG_STORAGE_KEY = 'rebrief_session_firebase_config_v1';
-const CLOUD_APP_NAME = 'rebrief-cloud-app';
+const CLOUD_APP_PREFIX = 'rebrief-cloud-app';
 const LOCAL_BRIDGE_APP_NAME = 'rebrief-on-device-bridge';
 
 const PLACEHOLDER_MARKERS = [
@@ -54,6 +66,27 @@ function isRealConfiguredValue(val: string | undefined): val is string {
   return !PLACEHOLDER_MARKERS.some((p) => trimmed.includes(p));
 }
 
+function hashConfigFingerprint(config: RebriefFirebaseEnvConfig): string {
+  const raw = JSON.stringify([
+    config.apiKey,
+    config.authDomain ?? '',
+    config.projectId,
+    config.storageBucket ?? '',
+    config.messagingSenderId ?? '',
+    config.appId,
+    config.recaptchaEnterpriseSiteKey,
+    config.useLimitedUseAppCheckTokens,
+    config.cloudModelName,
+    config.devDebugToken ?? '',
+  ]);
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
 export function normalizeSdkInferenceSource(
   rawSource: string | undefined,
 ): 'ON_DEVICE' | 'IN_CLOUD' | 'UNKNOWN' {
@@ -64,6 +97,19 @@ export function normalizeSdkInferenceSource(
     return 'IN_CLOUD';
   }
   return 'UNKNOWN';
+}
+
+interface CloudRuntimeEntry {
+  readonly app: FirebaseApp;
+  readonly appCheck: AppCheck;
+  readonly ai: AI;
+}
+
+const runtimeByFingerprint = new Map<string, CloudRuntimeEntry>();
+let activeFingerprint: string | null = null;
+
+export function resetCloudRuntimeCache(): void {
+  activeFingerprint = null;
 }
 
 export function saveSessionFirebaseConfigOverride(
@@ -83,7 +129,6 @@ export function readResolvedFirebaseCloudConfig(): {
   config: RebriefFirebaseEnvConfig | null;
   issue: string | null;
 } {
-  // 1. Check optional judge/dev session override in sessionStorage
   if (typeof globalThis.sessionStorage !== 'undefined') {
     const rawSession = globalThis.sessionStorage.getItem(SESSION_CONFIG_STORAGE_KEY);
     if (rawSession) {
@@ -118,7 +163,6 @@ export function readResolvedFirebaseCloudConfig(): {
     }
   }
 
-  // 2. Read build/runtime Vite env variables strictly without empty-string fallbacks
   const env = import.meta.env ?? {};
   const apiKey = env.VITE_FIREBASE_API_KEY as string | undefined;
   const projectId = env.VITE_FIREBASE_PROJECT_ID as string | undefined;
@@ -140,7 +184,7 @@ export function readResolvedFirebaseCloudConfig(): {
   if (missing.length > 0) {
     return {
       config: null,
-      issue: `Missing Firebase cloud/App Check configuration: ${missing.join(', ')}. Configure .env.local (or session config in Capability Gate) to enable ONLY_IN_CLOUD synthesis.`,
+      issue: `Missing Firebase cloud/App Check configuration: ${missing.join(', ')}. Add credentials in .env.local or Settings → Cloud to enable cloud suggestions.`,
     };
   }
 
@@ -156,7 +200,6 @@ export function readResolvedFirebaseCloudConfig(): {
       useLimitedUseAppCheckTokens:
         String(env.VITE_FIREBASE_APPCHECK_LIMITED_USE_TOKENS ?? 'false').toLowerCase() === 'true',
       cloudModelName,
-      // Debug token is strictly gated to authorized local DEV mode; never active in production builds
       devDebugToken: import.meta.env.DEV
         ? (env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN as string | undefined)?.trim()
         : undefined,
@@ -166,21 +209,12 @@ export function readResolvedFirebaseCloudConfig(): {
   };
 }
 
-let cachedCloudApp: FirebaseApp | null = null;
-let cachedAppCheck: AppCheck | null = null;
-let cachedCloudAi: AI | null = null;
-let cachedConfigKey: string | null = null;
-
-export function resetCloudRuntimeCache(): void {
-  cachedCloudApp = null;
-  cachedAppCheck = null;
-  cachedCloudAi = null;
-  cachedConfigKey = null;
-}
-
 /**
  * Initializes FirebaseApp + App Check (ReCaptchaEnterpriseProvider) + Firebase AI Logic (GoogleAIBackend)
- * strictly for ONLY_IN_CLOUD operations. Fails closed if Firebase or App Check config is absent.
+ * strictly for ONLY_IN_CLOUD operations.
+ * Uses a full-config fingerprint and fresh isolated FirebaseApp instance on credential or site-key updates
+ * so correcting same-project credentials or reCAPTCHA keys takes effect immediately without
+ * appCheck/already-initialized errors.
  */
 export function getInitializedCloudAiRuntime(): {
   app: FirebaseApp;
@@ -197,17 +231,18 @@ export function getInitializedCloudAiRuntime(): {
     );
   }
 
-  const nextKey = `${config.projectId}:${config.appId}:${config.recaptchaEnterpriseSiteKey}:${config.useLimitedUseAppCheckTokens}`;
-  if (cachedCloudApp && cachedAppCheck && cachedCloudAi && cachedConfigKey === nextKey) {
+  const fingerprint = hashConfigFingerprint(config);
+  const existingEntry = runtimeByFingerprint.get(fingerprint);
+  if (existingEntry) {
+    activeFingerprint = fingerprint;
     return {
-      app: cachedCloudApp,
-      appCheck: cachedAppCheck,
-      ai: cachedCloudAi,
+      app: existingEntry.app,
+      appCheck: existingEntry.appCheck,
+      ai: existingEntry.ai,
       config,
     };
   }
 
-  // Strictly local development debug-provider opt-in (excluded from production builds)
   if (import.meta.env.DEV && config.devDebugToken) {
     const globalSelf = globalThis as unknown as {
       FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean | string;
@@ -225,40 +260,36 @@ export function getInitializedCloudAiRuntime(): {
     appId: config.appId,
   };
 
-  const appName = `${CLOUD_APP_NAME}-${config.projectId}`;
-  const existing = getApps().find((a) => a.name === appName);
+  const appName = `${CLOUD_APP_PREFIX}-${config.projectId}-${fingerprint}`;
   const app =
-    existing ??
+    getApps().find((a) => a.name === appName) ??
     initializeApp(firebaseOptions, {
       name: appName,
-      automaticDataCollectionEnabled: false,
     });
 
   // IMPORTANT: initializeAppCheck MUST run BEFORE getAI(app) so AIService binds app-check-internal
-  if (!cachedAppCheck || cachedAppCheck.app !== app) {
-    cachedAppCheck = initializeAppCheck(app, {
-      provider: new ReCaptchaEnterpriseProvider(config.recaptchaEnterpriseSiteKey),
-      isTokenAutoRefreshEnabled: true,
-    });
-  }
+  const appCheck = initializeAppCheck(app, {
+    provider: new ReCaptchaEnterpriseProvider(config.recaptchaEnterpriseSiteKey),
+    isTokenAutoRefreshEnabled: true,
+  });
 
   const ai = getAI(app, {
     backend: new GoogleAIBackend(),
     useLimitedUseAppCheckTokens: config.useLimitedUseAppCheckTokens,
   });
 
-  cachedCloudApp = app;
-  cachedCloudAi = ai;
-  cachedConfigKey = nextKey;
+  const createdEntry: CloudRuntimeEntry = { app, appCheck, ai };
+  runtimeByFingerprint.set(fingerprint, createdEntry);
+  activeFingerprint = fingerprint;
+  void activeFingerprint;
 
-  return { app, appCheck: cachedAppCheck, ai, config };
+  return { app, appCheck, ai, config };
 }
 
 /**
  * Returns a Firebase AI instance strictly for ONLY_ON_DEVICE execution.
- * Uses the configured FirebaseApp when available, or an isolated non-telemetry local FirebaseApp
- * container so Chrome's built-in on-device model remains usable offline or before cloud setup.
- * Callers MUST still run assertChromeOnDeviceReady() so no network call can ever occur.
+ * Uses an isolated non-telemetry local FirebaseApp container when cloud credentials are unconfigured
+ * so Chrome's built-in local model works offline or before cloud setup.
  */
 export function getInitializedOnDeviceAiInstance(): AI {
   const { config } = readResolvedFirebaseCloudConfig();
@@ -284,9 +315,6 @@ export function getInitializedOnDeviceAiInstance(): AI {
   return getAI(localApp, { backend: new GoogleAIBackend() });
 }
 
-/**
- * Verifies App Check token issuance without logging or exposing the raw token value.
- */
 export async function verifyAppCheckAttestation(): Promise<{
   ok: boolean;
   detail: string;
@@ -302,7 +330,7 @@ export async function verifyAppCheckAttestation(): Promise<{
     }
     return {
       ok: true,
-      detail: `App Check token acquired (${tokenResult.token.length} chars, JWT format verified, project "${config.projectId}").`,
+      detail: `App Check token acquired (${tokenResult.token.length} chars, project "${config.projectId}").`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -311,6 +339,37 @@ export async function verifyAppCheckAttestation(): Promise<{
       detail: `App Check attestation failed: ${msg.slice(0, 220)}`,
     };
   }
+}
+
+async function detectOfflineShellCacheStatus(): Promise<{
+  serviceWorkerControlled: boolean;
+  appShellCachedOffline: boolean;
+}> {
+  const swControlled =
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    Boolean(navigator.serviceWorker.controller);
+
+  let appShellCachedOffline = false;
+  if (typeof globalThis.caches !== 'undefined') {
+    try {
+      const keys = await globalThis.caches.keys();
+      for (const key of keys) {
+        if (key.startsWith('rebrief-shell-')) {
+          const cache = await globalThis.caches.open(key);
+          const indexResp = await cache.match('/index.html');
+          if (indexResp) {
+            appShellCachedOffline = true;
+            break;
+          }
+        }
+      }
+    } catch {
+      appShellCachedOffline = false;
+    }
+  }
+
+  return { serviceWorkerControlled: swControlled, appShellCachedOffline };
 }
 
 export async function inspectBrowserAndModelCapabilities(): Promise<BrowserLocalAiEnvironmentReport> {
@@ -355,7 +414,10 @@ export async function inspectBrowserAndModelCapabilities(): Promise<BrowserLocal
     }
   }
 
-  const { config, issue } = readResolvedFirebaseCloudConfig();
+  const [{ config, issue }, shellCache] = await Promise.all([
+    Promise.resolve(readResolvedFirebaseCloudConfig()),
+    detectOfflineShellCacheStatus(),
+  ]);
 
   return {
     isChromeDesktop,
@@ -363,16 +425,20 @@ export async function inspectBrowserAndModelCapabilities(): Promise<BrowserLocal
     userAgentSummary: chromeMajorVersion
       ? `Chrome ${chromeMajorVersion} Desktop`
       : isEdgeOrOpera
-        ? 'Chromium Derivative (Non-Chrome)'
-        : 'Non-Chrome Browser',
+        ? 'Chromium Browser (Non-Chrome)'
+        : /Android|iPhone|iPad/i.test(ua)
+          ? 'Mobile Browser (Manual Review & Export Mode)'
+          : 'Non-Chrome Browser',
     hasPromptApiGlobal,
     availability,
     online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    serviceWorkerControlled: shellCache.serviceWorkerControlled,
+    appShellCachedOffline: shellCache.appShellCachedOffline,
     cloudConfigured: Boolean(config),
     cloudConfigIssue: issue,
     appCheckConfigured: Boolean(config?.recaptchaEnterpriseSiteKey),
     cloudModelName: config?.cloudModelName ?? 'gemini-4-hydrogen',
     complianceNote:
-      'Firebase AI Logic response.inferenceSource proves execution location (on_device vs in_cloud), not the specific Gemini Nano generation. Web APIs do not expose a Nano version string.',
+      'response.inferenceSource indicates execution location ("on_device" vs "in_cloud"), not model generation. Enable chrome://flags/#prompt-api, #prompt-api-multimodal-input, and #gemma4-for-built-in-ai where supported.',
   };
 }

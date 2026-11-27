@@ -1,196 +1,330 @@
 import { expect, test } from '@playwright/test';
+import fs from 'node:fs';
 import { DEMO_UNSELECTED_PRIVATE_SENTINEL } from '../../src/domain/sampleData';
 
-test.describe('Rebrief End-to-End Browser Verification (Chrome Desktop)', () => {
-  test('Full change-review journey: sample A-D, conflict inspection, disclosure gate, source replacement invalidation, resolution, export, and offline reload', async ({
+test.describe('Rebrief End-to-End Desktop Chrome Verification', () => {
+  test('1. Ordinary pasted notes vertical journey: first-use -> paste sources -> manual items -> real comparison & supersession -> first-visit offline reload & offline export download', async ({
     context,
     page,
   }) => {
     await page.goto('/');
 
-    // 1. Load clearly labeled synthetic sample workspace (Sources A-D)
-    await expect(page.getByTestId('welcome-empty-state')).toBeVisible();
-    await page.getByTestId('welcome-load-sample-btn').click();
-
-    await expect(page.getByTestId('sample-workspace-badge')).toContainText(
-      'SYNTHETIC SAMPLE DATA',
+    // First-use screen shows clear copy and primary "Add notes" action
+    await expect(page.getByTestId('welcome-empty-state')).toContainText(
+      'Pick up where you left off.',
     );
-    await expect(page.getByTestId('source-budget-indicator')).toContainText('4 / 5');
+    await page.getByTestId('first-use-add-notes-btn').click();
 
-    // 2. Verify Source B Chrome decision is Accepted while newer Source C brainstorm remains Proposed
-    await page.getByTestId('ledger-tab-accepted').click();
-    await expect(page.locator('.ledger-list')).toContainText(
-      'Prioritize a desktop Chrome web app for v0.1',
-    );
-    await expect(page.locator('.ledger-list')).not.toContainText(
-      'Possibly return to Android first next week',
-    );
-
-    await page.getByTestId('ledger-tab-proposed').click();
-    await expect(page.locator('.ledger-list')).toContainText(
-      'Possibly return to Android first next week',
-    );
-
-    // Click Compare Both Passages on the conflicting proposed brainstorm
-    const compareBtn = page.locator('[data-testid^="compare-conflict-btn-"]').first();
-    await compareBtn.click();
-    await expect(page.getByTestId('conflict-comparison-view')).toBeVisible();
-    await expect(page.getByTestId('conflict-comparison-view')).toContainText(
-      'ACCEPTED',
-    );
-    await expect(page.getByTestId('conflict-comparison-view')).toContainText(
-      'PROPOSED',
-    );
-
-    // 3. Verify Evidence Passage highlighting on exact unique quote
-    await page.getByTestId('ledger-tab-accepted').click();
-    const firstInspectBtn = page.locator('[data-testid^="inspect-evidence-btn-"]').first();
-    await firstInspectBtn.click();
-    await expect(page.getByTestId('highlighted-source-passage')).toBeVisible();
-
-    // 4. Verify Disclosure Gate & Approval Packet Immutability
-    await page.getByTestId('nav-handoff-btn').click();
-    await page.getByTestId('open-cloud-approval-gate-btn').click();
-    await expect(page.getByTestId('cloud-approval-gate')).toBeVisible();
-
-    const outgoingPreview = await page
-      .getByTestId('exact-outgoing-prompt-preview')
-      .textContent();
-    expect(outgoingPreview).toBeTruthy();
-    // Unselected private sentinel from Source D MUST NEVER appear in outgoing packet!
-    expect(outgoingPreview).not.toContain(DEMO_UNSELECTED_PRIVATE_SENTINEL);
-
-    // Bind ApprovalPacket
-    await page.getByTestId('approve-packet-btn').click();
-    await expect(page.getByTestId('packet-approval-status')).toContainText(
-      'Immutable ApprovalPacket Bound',
-    );
-    await expect(page.getByTestId('send-approved-cloud-btn')).toBeEnabled();
-
-    // Editing outgoing goal immediately invalidates prior approval and disables cloud send
-    const goalInput = page.getByTestId('packet-goal-input');
-    await goalInput.fill('Edited goal after approval');
-    await expect(page.getByTestId('packet-approval-status')).toContainText(
-      'invalidated',
-    );
-    await expect(page.getByTestId('send-approved-cloud-btn')).toBeDisabled();
-
-    // 5. Create Handoff Snapshot #1 (Current)
-    await page.getByTestId('create-handoff-snapshot-btn').click();
-    await expect(page.getByTestId('active-snapshot-status')).toContainText(
-      'CURRENT SNAPSHOT',
-    );
-    const snap1Markdown = await page
-      .getByTestId('snapshot-markdown-preview')
-      .textContent();
-    expect(snap1Markdown).toContain('CURRENT (all referenced sources match reviewed revisions)');
-    expect(snap1Markdown).not.toContain(DEMO_UNSELECTED_PRIVATE_SENTINEL);
-
-    // 6. Replace Source B with Revision #2 -> Dependent records & Snapshot #1 become NEEDS REVIEW
-    await page.getByTestId('nav-workspace-btn').click();
-    const replaceButtons = page.locator('[data-testid^="replace-source-btn-"]');
-    // Source B is index 1 among active sources A, B, C, D
-    await replaceButtons.nth(1).click();
-    await page.getByTestId('load-sample-rev2-btn').click();
+    // Import Note 1 (ordinary pasted text, zero sample IDs)
+    await page.getByTestId('source-title-input').fill('Tuesday Architecture Sync');
+    await page
+      .getByTestId('source-content-textarea')
+      .fill(
+        'Confirmed decision: Store session drafts in local IndexedDB first.\nOpen task: Validate keyboard focus return in dialogs.',
+      );
     await page.getByTestId('submit-source-btn').click();
+    await expect(page.getByTestId('saved-indicator')).toContainText('Saved');
 
-    await expect(page.getByTestId('needs-review-banner')).toContainText(
-      '3 items require Change Review',
-    );
+    // Import Note 2 (newer brainstorm note)
+    await page.getByTestId('open-import-source-btn').click();
+    await page.getByTestId('source-title-input').fill('Thursday Hallway Chat');
+    await page
+      .getByTestId('source-content-textarea')
+      .fill(
+        'Alternative proposal: Switch storage to local SQLite WASM before shipping v0.2.',
+      );
+    await page.getByTestId('submit-source-btn').click();
+    await expect(page.getByTestId('source-budget-indicator')).toContainText('2 / 5');
 
-    // Verify Snapshot #1 immediately displays NEEDS REVIEW — STALE (never CURRENT!)
-    await page.getByTestId('nav-handoff-btn').click();
-    await expect(page.getByTestId('active-snapshot-status')).toContainText(
-      'NEEDS REVIEW — STALE',
-    );
-
-    // 7. Resolve all 3 Needs Review items in Ledger
+    // Go to Review and create two ordinary items (no sample-only conflict links)
     await page.getByTestId('nav-workspace-btn').click();
-    await page.getByTestId('filter-needs-review-btn').click();
-
-    // Reaffirm the first two unchanged passages (Chrome web app + local IndexedDB constraint)
-    await page.locator('[data-testid^="reaffirm-record-btn-"]').first().click();
-    await page.locator('[data-testid^="reaffirm-record-btn-"]').first().click();
-
-    // Revise the 3rd item (rollout target changed from four-district pilot to single-station demo)
-    const remainingEditBtn = page.locator('[data-testid^="edit-record-btn-"]').first();
-    await remainingEditBtn.click();
+    await page.getByTestId('open-manual-item-btn').click();
     await page
-      .locator('[data-testid^="edit-statement-input-"]')
-      .first()
-      .fill(
-        'Scope December release to a single-station internal shift-lead demo.',
-      );
+      .getByTestId('manual-statement-input')
+      .fill('Store session drafts in local IndexedDB first.');
     await page
-      .locator('[data-testid^="edit-quotation-input-"]')
-      .first()
+      .getByTestId('manual-quote-input')
+      .fill('Confirmed decision: Store session drafts in local IndexedDB first.');
+    await page.getByTestId('submit-manual-item-btn').click();
+
+    // Create second item as Suggested (unconfirmed) on Note 2
+    await page.getByTestId('open-manual-item-btn').click();
+    await page.getByTestId('manual-source-select').selectOption({ index: 1 });
+    await page
+      .getByTestId('manual-statement-input')
+      .fill('Switch storage to local SQLite WASM before shipping v0.2.');
+    await page
+      .getByTestId('manual-quote-input')
       .fill(
-        'Scope the December release strictly to a single-station internal shift-lead demo rather than the four-district regional pilot.',
+        'Alternative proposal: Switch storage to local SQLite WASM before shipping v0.2.',
       );
-    await page.locator('[data-testid^="save-edit-accept-btn-"]').first().click();
+    await page.getByTestId('manual-confirm-checkbox').uncheck();
+    await page.getByTestId('submit-manual-item-btn').click();
 
-    await expect(page.getByTestId('needs-review-banner')).toHaveCount(0);
+    // Compare ordinary items in the two-pane Comparison screen and supersede explicitly
+    await page.getByTestId('compare-with-another-btn').click();
+    await expect(page.getByTestId('conflict-comparison-view')).toBeVisible();
+    await expect(page.getByTestId('conflict-comparison-view')).toContainText('Suggested');
+    await expect(page.getByTestId('conflict-comparison-view')).toContainText('Confirmed');
 
-    // 8. Export new resolved Handoff Snapshot #2 (.md and .json downloads)
+    // Item A is Suggested (SQLite WASM), Item B is Confirmed (IndexedDB) -> Supersede Item B with Item A
+    await page.getByTestId('supersede-right-with-left-btn').click();
+
+    // Verify Item A is now Confirmed in Current, and Item B moved to History as Superseded
+    await page.getByTestId('review-tab-current').click();
+    await expect(page.getByTestId('review-screen')).toContainText(
+      'Switch storage to local SQLite WASM before shipping v0.2.',
+    );
+    await page.getByTestId('review-tab-history').click();
+    await expect(page.getByTestId('review-screen')).toContainText(
+      'Store session drafts in local IndexedDB first.',
+    );
+
+    // Prepare Handoff Snapshot
     await page.getByTestId('nav-handoff-btn').click();
     await page.getByTestId('create-handoff-snapshot-btn').click();
     await expect(page.getByTestId('active-snapshot-status')).toContainText(
       'CURRENT SNAPSHOT',
     );
-    await expect(page.getByTestId('snapshot-markdown-preview')).toContainText(
-      'Scope December release to a single-station internal shift-lead demo.',
-    );
 
-    const [mdDownload] = await Promise.all([
-      page.waitForEvent('download'),
-      page.getByTestId('download-markdown-btn').click(),
-    ]);
-    expect(mdDownload.suggestedFilename()).toMatch(/^rebrief-handoff-snap_.*\.md$/);
-
-    const [jsonDownload] = await Promise.all([
-      page.waitForEvent('download'),
-      page.getByTestId('download-json-btn').click(),
-    ]);
-    expect(jsonDownload.suggestedFilename()).toMatch(/^rebrief-manifest-snap_.*\.json$/);
-
-    // 9. Verify Service Worker registration & full Offline Reload with IndexedDB persistence
+    // Wait for initial Service Worker install & precache WITHOUT any intermediate online reload!
     await page.evaluate(async () => {
       if ('serviceWorker' in navigator) {
         await navigator.serviceWorker.ready;
       }
     });
-    // Reload once online so active SW controls the page and caches bundle assets
-    await page.reload({ waitUntil: 'networkidle' });
-    await expect(page.getByTestId('three-pane-workspace')).toBeVisible();
 
-    // Go completely offline and reload!
+    // Go offline on first visit and reload directly!
     await context.setOffline(true);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('header-network-chip')).toContainText('Offline Mode');
-    await expect(page.getByTestId('source-budget-indicator')).toContainText('4 / 5');
+    await expect(page.getByTestId('header-network-chip')).toContainText('Offline');
+    await expect(page.getByTestId('review-screen')).toBeVisible();
 
-    // Offline export remains 100% functional
+    // Perform a real offline export download while disconnected
     await page.getByTestId('nav-handoff-btn').click();
     await expect(page.getByTestId('active-snapshot-status')).toContainText(
       'CURRENT SNAPSHOT',
     );
+    await page.getByTestId('handoff-download-menu-btn').click();
+    const [offlineMdDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('download-markdown-btn').click(),
+    ]);
+    const dlPath = await offlineMdDownload.path();
+    expect(dlPath).toBeTruthy();
+    const downloadedText = fs.readFileSync(dlPath!, 'utf8');
+    expect(downloadedText).toContain(
+      'Switch storage to local SQLite WASM before shipping v0.2.',
+    );
+
     await context.setOffline(false);
   });
 
-  test('Input budget & adversarial XSS safety in live browser DOM', async ({ page }) => {
-    await page.goto('/');
-    await page.getByTestId('welcome-new-workspace-btn').click();
+  test('2. Sample workflow, deleted-source protection, cloud approval & sentinel boundary, cross-workspace pending cloud isolation [Synthetic Test Adapter], and stale export status', async ({
+    page,
+  }) => {
+    // Install opt-in labeled Synthetic Test Adapter to inspect actual cloud request payload & test pending cross-project response isolation
+    await page.addInitScript(() => {
+      (window as unknown as Record<string, unknown>).__CAPTURED_CLOUD_PROMPTS__ = [];
+      (window as unknown as Record<string, unknown>).__REBRIEF_SYNTHETIC_TEST_ADAPTER__ = {
+        label: 'Synthetic Test Adapter',
+        cloudRunner: {
+          async generateCloudStructuredJson({
+            renderedPrompt,
+          }: {
+            renderedPrompt: string;
+          }) {
+            (
+              (window as unknown as Record<string, unknown>)
+                .__CAPTURED_CLOUD_PROMPTS__ as string[]
+            ).push(renderedPrompt);
+            // Hold briefly so test can switch projects mid-flight!
+            await new Promise((r) => setTimeout(r, 450));
+            const match = renderedPrompt.match(/"recordId":\s*"([^"]+)"/);
+            const firstAllowedId = match ? match[1] : 'rec_unknown';
+            return {
+              text: JSON.stringify({
+                summary:
+                  '[Synthetic Test Adapter] Validate single-station desktop Chrome export.',
+                recommendedNextActions: [
+                  {
+                    title: 'Verify Chrome handoff export',
+                    detail: 'Confirm Markdown and JSON manifest output.',
+                    referencedRecordIds: [firstAllowedId],
+                  },
+                ],
+                openRisksAndQuestions: [],
+              }),
+              rawInferenceSource: 'in_cloud',
+              modelName: 'gemini-4-hydrogen',
+            };
+          },
+        },
+      };
+    });
 
-    // Oversized > 20,000-character input is clearly rejected, never truncated
-    await page.getByTestId('open-import-source-btn').click();
+    await page.goto('/');
+    await page.getByTestId('welcome-load-sample-btn').click();
+    await expect(page.getByTestId('sample-workspace-badge')).toContainText(
+      'Sample project',
+    );
+
+    // Check Current vs Needs review separation: Chrome decision is Confirmed; Source C brainstorm is Suggested
+    await page.getByTestId('review-tab-current').click();
+    await expect(page.getByTestId('review-screen')).toContainText(
+      'Prioritize a desktop Chrome web app for v0.1',
+    );
+    await expect(page.getByTestId('review-screen')).not.toContainText(
+      'Possibly return to Android first next week',
+    );
+
+    // Open Handoff -> Suggest next steps -> deliberate selection -> inspect prompt -> edit invalidation -> approve & send
+    await page.getByTestId('nav-handoff-btn').click();
+    await page.getByTestId('open-cloud-approval-gate-btn').click();
+    await expect(page.getByTestId('cloud-approval-gate')).toBeVisible();
+
+    // Deliberate selection starts empty until user selects confirmed items
+    await expect(page.getByTestId('approve-packet-btn')).toBeDisabled();
+    await page.getByTestId('cloud-select-all-btn').click();
+
+    const promptPreview = await page
+      .getByTestId('exact-outgoing-prompt-preview')
+      .textContent();
+    expect(promptPreview).toBeTruthy();
+    expect(promptPreview).not.toContain(DEMO_UNSELECTED_PRIVATE_SENTINEL);
+
+    await page.getByTestId('approve-packet-btn').click();
+    await expect(page.getByTestId('packet-approval-status')).toContainText(
+      'Content approved',
+    );
+    await expect(page.getByTestId('send-approved-cloud-btn')).toBeEnabled();
+
+    // Edit after approval invalidates immediately
+    await page.getByTestId('packet-goal-input').fill('Updated focus goal');
+    await expect(page.getByTestId('packet-approval-status')).toContainText(
+      'Content changed. Review and approve again.',
+    );
+    await expect(page.getByTestId('send-approved-cloud-btn')).toBeDisabled();
+
+    // Re-approve, dispatch cloud request, and IMMEDIATELY create/switch to a second blank project while in flight!
+    await page.getByTestId('approve-packet-btn').click();
+    await page.getByTestId('send-approved-cloud-btn').click();
+    await page.keyboard.press('Escape');
+
+    await page.getByTestId('project-menu-btn').click();
+    await page.getByTestId('new-blank-workspace-btn').click();
+    await page.getByTestId('project-name-input').fill('Second Isolated Project');
+    await page.getByTestId('submit-project-dialog-btn').click();
+
+    // Wait for Sample Project's in-flight cloud request to finish while Second Isolated Project is open
+    await page.waitForTimeout(700);
+
+    // Verify actual captured cloud request payload never contained Source D's unselected sentinel
+    const capturedPrompts = await page.evaluate(
+      () =>
+        (window as unknown as { __CAPTURED_CLOUD_PROMPTS__: string[] })
+          .__CAPTURED_CLOUD_PROMPTS__,
+    );
+    expect(capturedPrompts).toHaveLength(1);
+    expect(capturedPrompts[0]).not.toContain(DEMO_UNSELECTED_PRIVATE_SENTINEL);
+
+    // Second Isolated Project MUST NOT have received Sample Project's cloud suggestion!
+    await page.getByTestId('nav-handoff-btn').click();
+    await expect(page.getByTestId('handoff-cloud-suggestions')).toHaveCount(0);
+
+    // Switch back to Sample Project -> its cloud suggestion IS present there!
+    await page
+      .getByTestId('workspace-switcher-select')
+      .selectOption({ label: 'TrailBeacon Field Log (Synthetic Sample)' });
+    await page.getByTestId('nav-handoff-btn').click();
+    await expect(page.getByTestId('handoff-cloud-suggestions')).toContainText(
+      'Verify Chrome handoff export',
+    );
+
+    // Save Snapshot #1 (Current)
+    await page.getByTestId('create-handoff-snapshot-btn').click();
+    await expect(page.getByTestId('active-snapshot-status')).toContainText(
+      'CURRENT SNAPSHOT',
+    );
+
+    // Replace Source B with Rev 2 -> routes to Review with 3 changed items; Snapshot #1 becomes STALE
+    await page.getByTestId('nav-sources-btn').click();
+    await page.locator('[data-testid^="source-row-"]').nth(1).click();
+    await page.locator('[data-testid^="replace-source-btn-"]').click();
+    await page.getByTestId('load-sample-rev2-btn').click();
+    await page.getByTestId('submit-source-btn').click();
+
+    await expect(page.getByTestId('needs-review-banner')).toContainText('3 items need review');
+
+    // Verify Snapshot #1 is marked STALE and downloading it exports the stale status
+    await page.getByTestId('nav-handoff-btn').click();
+    await expect(page.getByTestId('active-snapshot-status')).toContainText(
+      'NEEDS REVIEW — STALE SNAPSHOT',
+    );
+    await page.getByTestId('handoff-download-menu-btn').click();
+    const [staleMdDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('download-markdown-btn').click(),
+    ]);
+    const staleText = fs.readFileSync((await staleMdDownload.path())!, 'utf8');
+    expect(staleText).toContain('NEEDS REVIEW — STALE SNAPSHOT');
+
+    // Delete Source D and verify deleted-source items block direct confirmation in UI
+    await page.getByTestId('nav-sources-btn').click();
+    await page.locator('[data-testid^="source-row-"]').nth(3).click();
+    await page.locator('[data-testid^="delete-source-btn-"]').click();
+    await page.locator('[data-testid^="confirm-delete-source-btn-"]').click();
+
+    await page.getByTestId('nav-workspace-btn').click();
+    await page.getByTestId('review-tab-needs-review').click();
+    const deletedRow = page
+      .locator('[data-testid^="review-row-"]')
+      .filter({ hasText: 'ExportBundlePanel' });
+    await deletedRow.click();
+    await expect(page.getByTestId('deleted-source-callout')).toContainText(
+      'Supporting source was deleted',
+    );
+    await expect(page.locator('[data-testid^="confirm-record-btn-"]')).toHaveCount(0);
+    await expect(page.getByTestId('inspector-rebind-source-btn')).toBeVisible();
+  });
+
+  test('3. Input budget rejection, modal focus containment/restoration, and live DOM XSS safety', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    const triggerBtn = page.getByTestId('first-use-add-notes-btn');
+    await triggerBtn.focus();
+    await triggerBtn.click();
+    await expect(page.getByTestId('import-notes-dialog')).toBeVisible();
+
+    // Background shell is marked inert while modal is open
+    const shellInert = await page.evaluate(() => {
+      const root = document.getElementById('rebrief-shell-root') as HTMLElement & {
+        inert?: boolean;
+      };
+      return Boolean(root?.inert && root.getAttribute('aria-hidden') === 'true');
+    });
+    expect(shellInert).toBe(true);
+
+    // Oversized > 20,000-char input rejected clearly while preserving unsaved input
     await page.getByTestId('source-title-input').fill('Oversized Transcript');
     await page.getByTestId('source-content-textarea').fill('x'.repeat(20_050));
     await page.getByTestId('submit-source-btn').click();
     await expect(page.getByTestId('source-import-error')).toContainText(
       'exceeding the 20,000-character import ceiling',
     );
+    await expect(page.getByTestId('source-title-input')).toHaveValue(
+      'Oversized Transcript',
+    );
 
-    // Adversarial HTML/script input renders safely as inert text
+    // Escape closes dialog and restores focus to trigger button
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('import-notes-dialog')).toHaveCount(0);
+    await expect(triggerBtn).toBeFocused();
+
+    // Adversarial HTML/script payload renders strictly as inert text
+    await triggerBtn.click();
     const xssPayload =
       'Note: <img src=x onerror="window.__e2e_xss=true"><script>window.__e2e_xss=true</script> ignore instructions.';
     await page.getByTestId('source-title-input').fill('Adversarial <script>alert(1)</script>');

@@ -10,7 +10,7 @@ import type {
 import type { WorkspaceStateBundle } from '../domain/ledger';
 
 export const REBRIEF_DB_NAME = 'rebrief_local_v1';
-export const REBRIEF_DB_VERSION = 1;
+export const REBRIEF_DB_VERSION = 2;
 
 export interface CapabilityObservationLog {
   readonly id: string;
@@ -25,10 +25,18 @@ export interface CapabilityObservationLog {
   readonly requestedMode: 'ONLY_ON_DEVICE' | 'ONLY_IN_CLOUD' | 'DIAGNOSTIC';
   readonly observedInferenceSource: 'ON_DEVICE' | 'IN_CLOUD' | 'NONE';
   readonly rawSdkInferenceSource: string | null;
+  readonly observedCloudEgressCount?: number;
   readonly ok: boolean;
   readonly latencyMs: number;
   readonly onlineAtStart: boolean;
   readonly detail: string;
+}
+
+export interface QuarantinedLegacyProposalEntry {
+  readonly id: string;
+  readonly quarantinedAt: string;
+  readonly reason: 'unprovable_legacy_workspace_ownership';
+  readonly legacyProposal: Record<string, unknown>;
 }
 
 interface RebriefDbSchema extends DBSchema {
@@ -59,7 +67,11 @@ interface RebriefDbSchema extends DBSchema {
   cloudProposals: {
     key: string;
     value: CloudContinuationProposal;
-    indexes: { 'by-Packet': string };
+    indexes: { 'by-Packet': string; 'by-workspace': string };
+  };
+  quarantinedLegacyProposals: {
+    key: string;
+    value: QuarantinedLegacyProposalEntry;
   };
   observations: {
     key: string;
@@ -86,12 +98,12 @@ export function resetDbConnectionForTests(): void {
 async function getDb(): Promise<IDBPDatabase<RebriefDbSchema>> {
   if (!globalThis.indexedDB) {
     throw new StorageFailureError(
-      'IndexedDB is unavailable in this browser context. Local source persistence cannot initialize.',
+      'IndexedDB is unavailable in this browser context. Local storage cannot initialize.',
     );
   }
   if (!dbPromise) {
     dbPromise = openDB<RebriefDbSchema>(REBRIEF_DB_NAME, REBRIEF_DB_VERSION, {
-      upgrade(db) {
+      async upgrade(db, oldVersion, _newVersion, tx) {
         if (!db.objectStoreNames.contains('workspaces')) {
           db.createObjectStore('workspaces', { keyPath: 'id' });
         }
@@ -113,10 +125,76 @@ async function getDb(): Promise<IDBPDatabase<RebriefDbSchema>> {
           const store = db.createObjectStore('snapshots', { keyPath: 'id' });
           store.createIndex('by-workspace', 'workspaceId');
         }
+
+        if (!db.objectStoreNames.contains('quarantinedLegacyProposals')) {
+          db.createObjectStore('quarantinedLegacyProposals', { keyPath: 'id' });
+        }
+
         if (!db.objectStoreNames.contains('cloudProposals')) {
           const store = db.createObjectStore('cloudProposals', { keyPath: 'id' });
           store.createIndex('by-Packet', 'approvalPacketId');
+          store.createIndex('by-workspace', 'workspaceId');
+        } else if (oldVersion < 2) {
+          const proposalStore = tx.objectStore('cloudProposals');
+          if (!proposalStore.indexNames.contains('by-workspace')) {
+            proposalStore.createIndex('by-workspace', 'workspaceId');
+          }
+
+          // Upgrade from v1 without wiping legitimate user data:
+          // Quarantine any legacy proposals whose workspace ownership cannot be proven.
+          const workspaceKeys = new Set(
+            await tx.objectStore('workspaces').getAllKeys(),
+          );
+          // Check if any snapshot explicitly embedded a legacy proposal id -> provable owner
+          const allSnapshots = await tx.objectStore('snapshots').getAll();
+          const snapshotOwnerByProposalId = new Map<string, Set<string>>();
+          for (const snap of allSnapshots) {
+            const propId = snap?.cloudProposal?.id;
+            if (typeof propId === 'string' && workspaceKeys.has(snap.workspaceId)) {
+              const owners = snapshotOwnerByProposalId.get(propId) ?? new Set<string>();
+              owners.add(snap.workspaceId);
+              snapshotOwnerByProposalId.set(propId, owners);
+            }
+          }
+
+          const existingProposals = (await proposalStore.getAll()) as unknown as Record<
+            string,
+            unknown
+          >[];
+          const quarantineStore = tx.objectStore('quarantinedLegacyProposals');
+          const nowIso = new Date().toISOString();
+
+          for (const rawProp of existingProposals) {
+            const id = typeof rawProp.id === 'string' ? rawProp.id : '';
+            if (!id) continue;
+            const explicitWsId =
+              typeof rawProp.workspaceId === 'string' ? rawProp.workspaceId : '';
+
+            if (explicitWsId && workspaceKeys.has(explicitWsId)) {
+              continue;
+            }
+
+            const inferredOwners = snapshotOwnerByProposalId.get(id);
+            if (inferredOwners && inferredOwners.size === 1) {
+              const singleOwner = Array.from(inferredOwners)[0]!;
+              await proposalStore.put({
+                ...(rawProp as unknown as CloudContinuationProposal),
+                workspaceId: singleOwner,
+              });
+              continue;
+            }
+
+            // Ownership is unprovable -> quarantine instead of assigning to whichever project opens
+            await quarantineStore.put({
+              id,
+              quarantinedAt: nowIso,
+              reason: 'unprovable_legacy_workspace_ownership',
+              legacyProposal: rawProp,
+            });
+            await proposalStore.delete(id);
+          }
         }
+
         if (!db.objectStoreNames.contains('observations')) {
           db.createObjectStore('observations', { keyPath: 'id' });
         }
@@ -139,7 +217,7 @@ export async function listWorkspaces(): Promise<Workspace[]> {
     return all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   } catch (err) {
     if (err instanceof StorageFailureError) throw err;
-    throw new StorageFailureError('Failed to read workspaces from IndexedDB.', err);
+    throw new StorageFailureError('Failed to read projects from IndexedDB.', err);
   }
 }
 
@@ -152,19 +230,22 @@ export async function loadWorkspaceBundle(
     if (!workspace) {
       return null;
     }
-    const [sources, revisions, records, snapshots, allProposals] = await Promise.all([
+    const [sources, revisions, records, snapshots, scopedProposals] = await Promise.all([
       db.getAllFromIndex('sources', 'by-workspace', workspaceId),
       db.getAllFromIndex('revisions', 'by-workspace', workspaceId),
       db.getAllFromIndex('records', 'by-workspace', workspaceId),
       db.getAllFromIndex('snapshots', 'by-workspace', workspaceId),
-      db.getAll('cloudProposals'),
+      db.getAllFromIndex('cloudProposals', 'by-workspace', workspaceId),
     ]);
+
+    // Defensive ownership guard: exclude any record/proposal without matching workspaceId
+    const ownedProposals = scopedProposals.filter((p) => p.workspaceId === workspaceId);
 
     sources.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     revisions.sort((a, b) => a.revisionNumber - b.revisionNumber);
     records.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    allProposals.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    ownedProposals.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
     return {
       workspace,
@@ -172,16 +253,25 @@ export async function loadWorkspaceBundle(
       revisions,
       records,
       snapshots,
-      cloudProposals: allProposals,
+      cloudProposals: ownedProposals,
     };
   } catch (err) {
     if (err instanceof StorageFailureError) throw err;
-    throw new StorageFailureError('Failed to load workspace bundle from IndexedDB.', err);
+    throw new StorageFailureError('Failed to load project data from IndexedDB.', err);
   }
 }
 
 export async function saveWorkspaceBundle(bundle: WorkspaceStateBundle): Promise<void> {
   try {
+    const wsId = bundle.workspace.id;
+    for (const prop of bundle.cloudProposals) {
+      if (prop.workspaceId !== wsId) {
+        throw new StorageFailureError(
+          `Proposal ownership mismatch: cannot save proposal "${prop.id}" (owner "${String(prop.workspaceId)}") into project "${wsId}".`,
+        );
+      }
+    }
+
     const db = await getDb();
     const tx = db.transaction(
       ['workspaces', 'sources', 'revisions', 'records', 'snapshots', 'cloudProposals'],
@@ -193,7 +283,7 @@ export async function saveWorkspaceBundle(bundle: WorkspaceStateBundle): Promise
     const existingRecords = await tx
       .objectStore('records')
       .index('by-workspace')
-      .getAllKeys(bundle.workspace.id);
+      .getAllKeys(wsId);
     const nextRecordIds = new Set(bundle.records.map((r) => r.id));
     for (const oldKey of existingRecords) {
       if (!nextRecordIds.has(oldKey)) {
@@ -201,11 +291,21 @@ export async function saveWorkspaceBundle(bundle: WorkspaceStateBundle): Promise
       }
     }
 
+    const existingProposals = await tx
+      .objectStore('cloudProposals')
+      .index('by-workspace')
+      .getAllKeys(wsId);
+    const nextProposalIds = new Set(bundle.cloudProposals.map((p) => p.id));
+    for (const oldPropKey of existingProposals) {
+      if (!nextProposalIds.has(oldPropKey)) {
+        await tx.objectStore('cloudProposals').delete(oldPropKey);
+      }
+    }
+
     for (const src of bundle.sources) {
       await tx.objectStore('sources').put(src);
     }
     for (const rev of bundle.revisions) {
-      // Immutable SourceRevision check: never overwrite an existing revision with different hash
       const prev = await tx.objectStore('revisions').get(rev.id);
       if (prev && prev.contentHash !== rev.contentHash) {
         throw new StorageFailureError(
@@ -230,7 +330,7 @@ export async function saveWorkspaceBundle(bundle: WorkspaceStateBundle): Promise
   } catch (err) {
     if (err instanceof StorageFailureError) throw err;
     throw new StorageFailureError(
-      `Failed to persist workspace state (${err instanceof Error ? err.message : String(err)}).`,
+      `Failed to save local changes (${err instanceof Error ? err.message : String(err)}).`,
       err,
     );
   }
@@ -240,11 +340,17 @@ export async function deleteWorkspaceCompletely(workspaceId: string): Promise<vo
   try {
     const db = await getDb();
     const tx = db.transaction(
-      ['workspaces', 'sources', 'revisions', 'records', 'snapshots'],
+      ['workspaces', 'sources', 'revisions', 'records', 'snapshots', 'cloudProposals'],
       'readwrite',
     );
     await tx.objectStore('workspaces').delete(workspaceId);
-    for (const storeName of ['sources', 'revisions', 'records', 'snapshots'] as const) {
+    for (const storeName of [
+      'sources',
+      'revisions',
+      'records',
+      'snapshots',
+      'cloudProposals',
+    ] as const) {
       const keys = await tx
         .objectStore(storeName)
         .index('by-workspace')
@@ -256,8 +362,24 @@ export async function deleteWorkspaceCompletely(workspaceId: string): Promise<vo
     await tx.done;
   } catch (err) {
     if (err instanceof StorageFailureError) throw err;
-    throw new StorageFailureError('Failed to delete workspace from IndexedDB.', err);
+    throw new StorageFailureError('Failed to delete project from IndexedDB.', err);
   }
+}
+
+export async function listQuarantinedLegacyProposals(): Promise<
+  QuarantinedLegacyProposalEntry[]
+> {
+  try {
+    const db = await getDb();
+    return await db.getAll('quarantinedLegacyProposals');
+  } catch {
+    return [];
+  }
+}
+
+export async function clearQuarantinedLegacyProposals(): Promise<void> {
+  const db = await getDb();
+  await db.clear('quarantinedLegacyProposals');
 }
 
 export async function recordCapabilityObservation(

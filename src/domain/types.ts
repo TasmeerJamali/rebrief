@@ -31,7 +31,12 @@ export interface QuotationVerification {
 export interface UserConfirmationReceipt {
   readonly actorLabel: string;
   readonly confirmedAt: string;
-  readonly action: 'accepted' | 'edited_and_accepted' | 'reaffirmed' | 'superseded_prior';
+  readonly action:
+    | 'accepted'
+    | 'edited_and_accepted'
+    | 'reaffirmed'
+    | 'rebound_and_accepted'
+    | 'superseded_prior';
 }
 
 export interface TaskUserConfirmationReceipt {
@@ -132,6 +137,23 @@ export interface SensitivePatternWarning {
   readonly message: string;
 }
 
+export interface SourceRevisionDependencyRef {
+  readonly sourceId: string;
+  readonly revisionId: string;
+  readonly contentHash: string;
+}
+
+export interface ApprovedRecordBasisEntry {
+  readonly recordId: string;
+  readonly sourceId: string;
+  readonly sourceRevisionId: string;
+  readonly sourceRevisionHash: string;
+  readonly statement: string;
+  readonly rationale: string | null;
+  readonly quotation: string | null;
+  readonly taskStatus: TaskCompletionState | null;
+}
+
 /**
  * Immutable packet bound to explicit user approval.
  * Cloud synthesis functions ONLY accept this type and never access Source or SourceRevision storage.
@@ -145,11 +167,7 @@ export interface ApprovalPacket {
   readonly goal: string;
   readonly items: readonly OutgoingPacketItem[];
   readonly allowedRecordIds: readonly string[];
-  readonly sourceRevisionRefs: readonly {
-    readonly sourceId: string;
-    readonly revisionId: string;
-    readonly contentHash: string;
-  }[];
+  readonly sourceRevisionRefs: readonly SourceRevisionDependencyRef[];
   readonly renderedPrompt: string;
   readonly packetHash: string;
   readonly approvedBy: string;
@@ -164,11 +182,17 @@ export interface CloudProposedAction {
 
 export interface CloudContinuationProposal {
   readonly id: string;
+  readonly workspaceId: string;
   readonly approvalPacketId: string;
   readonly approvalPacketHash: string;
+  readonly goalAtApproval: string;
+  readonly includedRecordIds: readonly string[];
+  readonly approvedRecordBasis: readonly ApprovedRecordBasisEntry[];
+  readonly sourceRevisionRefs: readonly SourceRevisionDependencyRef[];
   readonly observedInferenceSource: 'ON_DEVICE' | 'IN_CLOUD' | 'UNKNOWN';
   readonly modelName: string;
   readonly createdAt: string;
+  /** Creation-time freshness; live freshness against workspace mutations is evaluated via evaluateProposalFreshness. */
   readonly freshness: 'current' | 'needs_review';
   readonly staleReason: string | null;
   readonly summary: string;
@@ -210,15 +234,45 @@ export interface HandoffRecordEntry {
   readonly taskConfirmedAt: string | null;
 }
 
+export interface SnapshotMaterialRecordFingerprint {
+  readonly recordId: string;
+  readonly type: EvidenceRecordType;
+  readonly lifecycleState: 'accepted' | 'unresolved' | 'superseded';
+  readonly statement: string;
+  readonly rationale: string | null;
+  readonly sourceId: string;
+  readonly sourceRevisionId: string;
+  readonly quotation: string;
+  readonly quotationStatus: QuotationMatchStatus;
+  readonly supersedesId: string | null;
+  readonly supersededById: string | null;
+  readonly taskStatus: TaskCompletionState | null;
+}
+
+export interface SnapshotMaterialBasis {
+  readonly basisVersion: 2;
+  readonly goal: string;
+  readonly activeSources: readonly {
+    readonly sourceId: string;
+    readonly revisionId: string;
+    readonly contentHash: string;
+  }[];
+  readonly includedRecords: readonly SnapshotMaterialRecordFingerprint[];
+}
+
 export interface HandoffSnapshot {
   readonly id: string;
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 1 | 2;
   readonly workspaceId: string;
   readonly workspaceName: string;
   readonly isSampleWorkspace: boolean;
   readonly createdAt: string;
+  /** Historical status at the moment the snapshot was generated. Never mutated after creation. */
   readonly freshness: 'current' | 'needs_review';
   readonly staleReason: string | null;
+  readonly createdStaleReasons?: readonly string[];
+  readonly ineligibleExcludedCount?: number;
+  readonly materialBasis?: SnapshotMaterialBasis;
   readonly goal: string;
   readonly activeDecisions: readonly HandoffRecordEntry[];
   readonly activeConstraints: readonly HandoffRecordEntry[];
@@ -229,5 +283,6 @@ export interface HandoffSnapshot {
   readonly needsReviewCountAtCreation: number;
   readonly sourceManifest: readonly SourceManifestEntry[];
   readonly cloudProposal: CloudContinuationProposal | null;
+  /** Immutable SHA-256 over the historical snapshot payload. Never invalidated by later status changes. */
   readonly snapshotHash: string;
 }

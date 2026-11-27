@@ -159,6 +159,9 @@ export async function withSameModeBoundedRetry<T>(params: {
     try {
       return await params.operation(attempt);
     } catch (err) {
+      if (err instanceof Error && err.name === 'ApprovalInvalidatedError') {
+        throw err;
+      }
       const classified = classifyAiException(err, params.mode);
       lastError = classified;
       if (!classified.retryableSameMode || attempt >= maxAttempts) {
