@@ -20,7 +20,7 @@ Rebrief uses **Firebase AI Logic (`firebase@13.4.0`)** with an intentional, per-
    - Cross-record continuation planning uses stronger cloud reasoning (`gemini-4-hydrogen` via Firebase AI Logic `GoogleAIBackend` + **Firebase App Check**).
    - Before any cloud call, Rebrief displays the **exact outgoing model-input prompt** (instructions, goal, selected statements, source titles, and quotations), lets the user edit or redact any field, runs an assistive (non-automatic) pattern check for emails/keys/internal URLs, and binds user consent to a deep-frozen **`ApprovalPacket`** with a verified SHA-256 hash.
    - `cloudSynthesizer.ts` accepts **only** `ApprovalPacket` and has zero imports from IndexedDB or `Source`/`SourceRevision` storage—making transmission of unselected sources (such as Source D's private test sentinel) architecturally impossible.
-   -Editing a single character of outgoing content invalidates `ApprovalPacket` approval. Cloud structured output (`responseMimeType: "application/json"`, `responseSchema`) is independently validated to reject invented or foreign record IDs, and remains a separately labeled **Advisory Continuation Proposal** that never mutates the accepted ledger.
+   - Editing a single character of outgoing content invalidates `ApprovalPacket` approval. Cloud structured output (`responseMimeType: "application/json"`, `responseSchema`) is independently validated to reject invented or foreign record IDs, and remains a separately labeled **Advisory Continuation Proposal** that never mutates the accepted ledger.
 
 ---
 

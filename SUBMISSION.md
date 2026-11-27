@@ -3,6 +3,7 @@
 - **Project Title:** Rebrief
 - **Tagline:** Review what changed before your next AI session.
 - **Category / Target Platform:** Desktop Web Application (Google Chrome v139+, optionally installable as an offline-capable PWA)
+- **Public Repository:** https://github.com/TasmeerJamali/rebrief
 - **Open-Source License:** Apache License 2.0 (`LICENSE` & `NOTICE` in repository root)
 - **Contest Window Disclosure:** **100% newly built during the contest submission period** (November 11 – November 30, 2026; zero pre-existing Rebrief code).
 

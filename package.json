@@ -4,6 +4,11 @@
   "private": false,
   "description": "Review what changed before your next AI session. Privacy-first hybrid AI handoff workspace built with Firebase AI Logic.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TasmeerJamali/rebrief.git"
+  },
+  "homepage": "https://github.com/TasmeerJamali/rebrief#readme",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5179 --strictPort",
