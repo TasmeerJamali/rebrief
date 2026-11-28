@@ -543,7 +543,7 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
             </strong>
             <span>
               {completedProposal
-                ? `${completedProposal.recommendedNextActions.length} suggested next step${completedProposal.recommendedNextActions.length === 1 ? '' : 's'} were added to Handoff as suggestions.`
+                ? `${completedProposal.recommendedNextActions.length} suggested next step${completedProposal.recommendedNextActions.length === 1 ? ' was' : 's were'} added to Handoff as suggestions.`
                 : 'They were added to Handoff as suggestions.'}{' '}
               Your confirmed items and tasks were not changed.
               {completedProposal && completedProposal.rejectedReferenceCount > 0

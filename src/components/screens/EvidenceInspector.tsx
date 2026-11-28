@@ -652,9 +652,16 @@ export const EvidenceInspector: React.FC<EvidenceInspectorProps> = ({
       )}
 
       <div className="inspector-foot">
+        {/*
+          The two sets of actions are keyed so React never turns one button into another in
+          place. Without the keys, the primary button ("Revise item", "Attach another source")
+          became the form's submit button while its own click was still being handled, and the
+          browser then submitted the form: one click opened the editor and confirmed the item.
+        */}
         {editMode ? (
-          <>
+          <React.Fragment key="edit-actions">
             <button
+              key="submit-edit"
               type="submit"
               form="inspector-edit-form"
               className="btn btn--primary"
@@ -667,6 +674,7 @@ export const EvidenceInspector: React.FC<EvidenceInspectorProps> = ({
             </button>
             {canSaveDraft && (
               <button
+                key="save-draft"
                 type="button"
                 className="btn"
                 disabled={busy || !draftStatement.trim()}
@@ -676,14 +684,20 @@ export const EvidenceInspector: React.FC<EvidenceInspectorProps> = ({
                 Save without confirming
               </button>
             )}
-            <button type="button" className="btn btn--quiet" onClick={() => setEditMode(null)}>
+            <button
+              key="cancel-edit"
+              type="button"
+              className="btn btn--quiet"
+              onClick={() => setEditMode(null)}
+            >
               Cancel
             </button>
-          </>
+          </React.Fragment>
         ) : (
-          <>
+          <React.Fragment key="view-actions">
             {primary && (
               <button
+                key="primary-action"
                 type="button"
                 className="btn btn--primary"
                 disabled={busy || (sourceDeleted && activeSources.length === 0)}
@@ -744,7 +758,7 @@ export const EvidenceInspector: React.FC<EvidenceInspectorProps> = ({
                 items={moreItems}
               />
             )}
-          </>
+          </React.Fragment>
         )}
       </div>
     </aside>

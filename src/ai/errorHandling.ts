@@ -40,7 +40,8 @@ function readHttpStatus(err: unknown): number | null {
   if (data && typeof data.status === 'number') {
     return data.status;
   }
-  const message = err instanceof Error ? err.message : '';
+  const rawMessage = (err as { message?: unknown } | null)?.message;
+  const message = typeof rawMessage === 'string' ? rawMessage : '';
   const bracketed = message.match(/\[(\d{3})\s/);
   if (bracketed) {
     return Number(bracketed[1]);
@@ -57,9 +58,12 @@ export function classifyAiException(
     return err;
   }
 
-  const name = err instanceof Error ? err.name : '';
-  const code = String((err as { code?: unknown } | null)?.code ?? '');
-  const rawMessage = err instanceof Error ? err.message : String(err);
+  // Read by shape, not by `instanceof`: a DOMException does not always inherit from this
+  // realm's Error, and the SDK wraps errors in its own classes.
+  const shape = (err ?? {}) as { name?: unknown; message?: unknown; code?: unknown };
+  const name = typeof shape.name === 'string' ? shape.name : '';
+  const code = String(shape.code ?? '');
+  const rawMessage = typeof shape.message === 'string' ? shape.message : String(err);
   const lower = rawMessage.toLowerCase();
   const status = readHttpStatus(err);
 

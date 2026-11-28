@@ -251,6 +251,7 @@ export function describeLedgerBasisDrift(params: {
       continue;
     }
     if (
+      live.type !== base.type ||
       live.statement.trim() !== base.statement ||
       (live.rationale?.trim() || null) !== base.rationale ||
       live.quotation !== base.quotation
@@ -416,6 +417,7 @@ export function evaluateSnapshotFreshness(params: {
         continue;
       }
       if (
+        live.type !== snapRec.type ||
         live.statement.trim() !== snapRec.statement ||
         (live.rationale?.trim() || null) !== snapRec.rationale ||
         live.quotation !== snapRec.quotation ||

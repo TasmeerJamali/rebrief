@@ -92,8 +92,17 @@ export class StorageFailureError extends Error {
 
 let dbPromise: Promise<IDBPDatabase<RebriefDbSchema>> | null = null;
 
-export function resetDbConnectionForTests(): void {
+/** Closes the shared connection. Used by tests to simulate a page reload. */
+export async function resetDbConnectionForTests(): Promise<void> {
+  const pending = dbPromise;
   dbPromise = null;
+  if (pending) {
+    try {
+      (await pending).close();
+    } catch {
+      // The connection never opened; nothing to close.
+    }
+  }
 }
 
 async function getDb(): Promise<IDBPDatabase<RebriefDbSchema>> {
@@ -104,6 +113,14 @@ async function getDb(): Promise<IDBPDatabase<RebriefDbSchema>> {
   }
   if (!dbPromise) {
     dbPromise = openDB<RebriefDbSchema>(REBRIEF_DB_NAME, REBRIEF_DB_VERSION, {
+      // Another tab wants to upgrade or delete the database: step aside instead of blocking it.
+      blocking(_currentVersion, _blockedVersion, event) {
+        (event.target as IDBDatabase | null)?.close();
+        dbPromise = null;
+      },
+      terminated() {
+        dbPromise = null;
+      },
       async upgrade(db, oldVersion, _newVersion, tx) {
         if (!db.objectStoreNames.contains('workspaces')) {
           db.createObjectStore('workspaces', { keyPath: 'id' });

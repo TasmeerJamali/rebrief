@@ -335,6 +335,41 @@ export function getIsolatedOnDeviceAi(): AI {
   return getAI(localApp, { backend: new GoogleAIBackend() });
 }
 
+/**
+ * Attestation gate for the cloud path. Resolves only when App Check has issued a token for this
+ * app. The SDK on its own still sends a request when attestation fails (with a placeholder token)
+ * and leaves the refusal to the server; calling this first means that in that case the approved
+ * text is not transmitted at all.
+ */
+export async function assertAppCheckIssuesToken(appCheck: AppCheck): Promise<void> {
+  let token = '';
+  try {
+    token = (await getToken(appCheck, false)).token;
+  } catch (err) {
+    const code = String((err as { code?: unknown } | null)?.code ?? '');
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (offline || code.includes('fetch-network-error')) {
+      throw new ClassifiedAiError(
+        'OFFLINE_OR_NETWORK',
+        'App Check could not be reached, so nothing was sent. Check your connection and send again.',
+        true,
+      );
+    }
+    throw new ClassifiedAiError(
+      'APP_CHECK_FAILED',
+      'App Check could not verify this app, so the approved content was not sent. Check the App Check setup in Settings > Cloud.',
+      false,
+    );
+  }
+  if (token.trim().length === 0) {
+    throw new ClassifiedAiError(
+      'APP_CHECK_FAILED',
+      'App Check returned an empty token, so the approved content was not sent.',
+      false,
+    );
+  }
+}
+
 export async function verifyAppCheckAttestation(): Promise<{
   ok: boolean;
   detail: string;

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { BrowserLocalAiEnvironmentReport } from '../../ai/firebaseRuntime';
 import type {
@@ -83,6 +83,9 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
 }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const rowRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const reviewRootRef = useRef<HTMLDivElement | null>(null);
+  /** True while keyboard focus last rested on a row of the list. */
+  const focusWasOnRowRef = useRef(false);
 
   const changed = useMemo(() => records.filter((r) => r.lifecycleState === 'needs_review'), [records]);
   const suggested = useMemo(() => records.filter((r) => r.lifecycleState === 'proposed'), [records]);
@@ -111,6 +114,24 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
     () => visible.find((r) => r.id === selectedRecordId) ?? visible[0] ?? null,
     [selectedRecordId, visible],
   );
+
+  // Keyboard continuity. Acting on an item usually removes its row from this list, and the
+  // browser then drops focus to the page. If focus was on a row, it is handed to the item that
+  // is selected now, so the single-key shortcuts keep working down the queue.
+  const selectedId = selected?.id ?? null;
+  useEffect(() => {
+    if (!focusWasOnRowRef.current) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    if (document.querySelector('.modal-backdrop')) return;
+    if (selectedId) {
+      rowRefs.current.get(selectedId)?.focus();
+    } else {
+      reviewRootRef.current
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.focus();
+    }
+  }, [selectedId, visible.length]);
 
   const activeSourceCount = sources.filter((s) => s.status === 'active').length;
   const availability = envReport?.availability ?? 'unsupported';
@@ -149,6 +170,13 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
         type="button"
         className={`row ${isChanged ? 'row--changed' : ''} ${rec.staleReason === 'source_deleted' ? 'row--deleted' : ''}`}
         aria-current={isSelected ? 'true' : undefined}
+        // One tab stop for the whole list (the selected row); Up and Down move within it.
+        tabIndex={isSelected ? 0 : -1}
+        // The inspector always shows the row that has focus, so a shortcut can never act on
+        // an item other than the one the user is looking at. Selecting changes no data.
+        onFocus={() => {
+          if (!isSelected) onSelectRecord(rec.id);
+        }}
         onClick={() => {
           onSelectRecord(rec.id);
           setDrawerOpen(true);
@@ -261,7 +289,15 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
   );
 
   return (
-    <div className="review" data-testid="review-screen">
+    <div
+      className="review"
+      data-testid="review-screen"
+      ref={reviewRootRef}
+      onFocusCapture={(e) => {
+        focusWasOnRowRef.current =
+          e.target instanceof HTMLElement && e.target.classList.contains('row');
+      }}
+    >
       <section className="review-list" aria-label="Items">
         <div className="review-toolbar">
           <div className="seg" role="tablist" aria-label="Which items to show">

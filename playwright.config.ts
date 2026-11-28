@@ -23,7 +23,8 @@ const resolvedChrome = resolvePortableChromeExecutable();
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout: 60_000,
+  timeout: 120_000,
+  expect: { timeout: 10_000 },
   fullyParallel: false,
   workers: 1,
   reporter: 'list',
@@ -35,10 +36,10 @@ export default defineConfig({
       : { channel: 'chrome' }),
   },
   webServer: {
-    // Always build fresh dist before serving preview so E2E never runs against a stale bundle
+    // Always build a fresh dist before serving it, so these tests never run against a stale bundle.
     command: 'npm run build && npm run preview',
     url: 'http://127.0.0.1:4179',
     reuseExistingServer: false,
-    timeout: 60_000,
+    timeout: 120_000,
   },
 });

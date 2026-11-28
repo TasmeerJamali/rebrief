@@ -19,7 +19,11 @@ import type {
   OutgoingPacketDraft,
 } from '../domain/types';
 import { ClassifiedAiError, withSameModeBoundedRetry } from './errorHandling';
-import { getInitializedCloudAiRuntime, normalizeSdkInferenceSource } from './firebaseRuntime';
+import {
+  assertAppCheckIssuesToken,
+  getInitializedCloudAiRuntime,
+  normalizeSdkInferenceSource,
+} from './firebaseRuntime';
 import { CLOUD_CONTINUATION_SCHEMA, CLOUD_SELF_TEST_SCHEMA } from './schemas';
 
 export interface CloudModelRunner {
@@ -38,7 +42,13 @@ export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
   return {
     async generateCloudStructuredJson({ renderedPrompt, schema, signal }) {
       // Building the runtime initializes App Check before Firebase AI Logic.
-      const { ai, config } = getInitializedCloudAiRuntime();
+      const { ai, appCheck, config } = getInitializedCloudAiRuntime();
+      if (signal?.aborted) {
+        throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
+      }
+
+      // Attestation first: without an App Check token nothing is transmitted to the model.
+      await assertAppCheckIssuesToken(appCheck);
       if (signal?.aborted) {
         throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
       }
