@@ -11,7 +11,7 @@ interface ImportNotesModalProps {
   readonly activeSourceCount: number;
   readonly targetSource?: Source | null;
   readonly targetRevision?: SourceRevision | null;
-  readonly isSampleWorkspace?: boolean;
+  readonly dependentItemCount?: number;
   readonly onClose: () => void;
   readonly onSubmitImport: (params: {
     title: string;
@@ -32,13 +32,19 @@ interface ImportNotesModalProps {
   }) => Promise<unknown>;
 }
 
+const FILE_EXTENSION_PATTERN = /\.(txt|md)$/i;
+
+/**
+ * One dialog for both ways of adding notes: pasting text and choosing (or dropping) a file.
+ * If saving fails, the dialog stays open with everything the user typed.
+ */
 export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
   open,
   mode,
   activeSourceCount,
   targetSource,
   targetRevision,
-  isSampleWorkspace,
+  dependentItemCount = 0,
   onClose,
   onSubmitImport,
   onSubmitReplace,
@@ -53,45 +59,39 @@ export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
   const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const targetId = targetSource?.id ?? null;
   useEffect(() => {
     if (!open) return;
     setError(null);
     setSubmitting(false);
     setDragActive(false);
+    setChangeSummary('');
+    setOrigin('paste');
     if (mode === 'replace' && targetSource) {
       setTitle(targetSource.title);
       setAuthor(targetSource.author ?? '');
       setRecordedDate(targetSource.recordedDate ?? '');
-      setChangeSummary('');
       setContent(targetRevision?.content ?? '');
-      setFileName(targetSource.fileName);
-      setOrigin('paste');
+      setFileName(null);
     } else {
       setTitle('');
       setAuthor('');
       setRecordedDate('');
-      setChangeSummary('');
       setContent('');
       setFileName(null);
-      setOrigin('paste');
     }
-  }, [mode, open, targetRevision, targetSource]);
+    // Reset only when the dialog opens or its target changes, not on every keystroke upstream.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode, targetId]);
 
   const handleFileSelected = async (file: File) => {
     setError(null);
     try {
-      const lower = file.name.toLowerCase();
-      if (!lower.endsWith('.txt') && !lower.endsWith('.md') && !lower.endsWith('.markdown')) {
-        throw new Error(
-          `Unsupported file "${file.name}". Choose a UTF-8 .txt or .md file.`,
-        );
-      }
       const decoded = await decodeUtf8FileStrict(file);
       validateSourceImportInput({
-        title: title.trim() || file.name.replace(/\.(txt|md|markdown)$/i, ''),
+        title: title.trim() || file.name.replace(FILE_EXTENSION_PATTERN, ''),
         content: decoded,
         activeSourceCount,
         isReplacement: mode === 'replace',
@@ -101,20 +101,26 @@ export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
       setFileName(file.name);
       setOrigin('file');
       if (!title.trim()) {
-        setTitle(file.name.replace(/\.(txt|md|markdown)$/i, ''));
+        setTitle(file.name.replace(FILE_EXTENSION_PATTERN, ''));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleLoadSampleRev2 = () => {
+  const showSampleRevision =
+    mode === 'replace' &&
+    targetSource?.origin === 'sample' &&
+    targetSource.fileName === SYNTHETIC_SAMPLE_SOURCES.sourceB.fileName;
+
+  const loadSampleRevision = () => {
     const rev2 = SYNTHETIC_SAMPLE_SOURCES.sourceBRevisedReplacement;
     setTitle(rev2.title);
     setAuthor(rev2.author);
     setRecordedDate(rev2.recordedDate);
     setChangeSummary(rev2.changeSummary);
     setContent(rev2.content);
+    setFileName(null);
     setOrigin('paste');
     setError(null);
   };
@@ -131,7 +137,7 @@ export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
         .map((l) => l.replace(/^#+\s*/, '').trim())
         .find((l) => l.length > 0)
         ?.slice(0, 80) ||
-      'Session Notes';
+      '';
 
     setSubmitting(true);
     try {
@@ -141,7 +147,8 @@ export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
           title: derivedTitle,
           author: author.trim() || null,
           recordedDate: recordedDate.trim() || null,
-          fileName,
+          // Only a file chosen in this dialog is recorded as the revision's file.
+          fileName: origin === 'file' ? fileName : targetSource.fileName,
           content,
           changeSummary: changeSummary.trim() || null,
         });
@@ -151,20 +158,19 @@ export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
           author: author.trim() || null,
           recordedDate: recordedDate.trim() || null,
           origin,
-          fileName,
+          fileName: origin === 'file' ? fileName : null,
           content,
         });
       }
       onClose();
     } catch (err) {
-      // Unsaved input remains intact when validation or storage fails
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const overCharLimit = content.length > INPUT_BUDGET.MAX_SOURCE_CHARS;
+  const overLimit = content.length > INPUT_BUDGET.MAX_SOURCE_CHARS;
 
   return (
     <ModalDialog
@@ -172,16 +178,34 @@ export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
       onClose={onClose}
       size="lg"
       testId="import-notes-dialog"
-      title={mode === 'replace' ? 'Replace source with new revision' : 'Add notes'}
+      title={mode === 'replace' ? 'Replace with a new revision' : 'Add notes'}
       description={
         mode === 'replace'
-          ? 'Creates a new immutable revision and marks dependent items for review.'
-          : 'Paste session notes or import a UTF-8 .txt or .md file into local storage.'
+          ? dependentItemCount > 0
+            ? `The earlier text is kept as history. ${dependentItemCount} item${dependentItemCount === 1 ? ' that cites' : 's that cite'} this source will need your review.`
+            : 'The earlier text is kept as history.'
+          : 'Paste notes or a chat transcript from your last session, or add a text file. They are stored in this browser only.'
+      }
+      footer={
+        <>
+          <button type="button" className="btn btn--quiet" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="import-notes-form"
+            className="btn btn--primary"
+            disabled={submitting}
+            data-testid="submit-source-btn"
+          >
+            {submitting ? 'Saving...' : mode === 'replace' ? 'Save new revision' : 'Add notes'}
+          </button>
+        </>
       }
     >
-      <form onSubmit={(e) => void handleSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <form id="import-notes-form" className="form-stack" onSubmit={(e) => void handleSubmit(e)}>
         <div
-          className={`dropzone-box ${dragActive ? 'dropzone-active' : ''}`}
+          className={`dropzone ${dragActive ? 'dropzone--active' : ''}`}
           onDragOver={(e) => {
             e.preventDefault();
             setDragActive(true);
@@ -191,166 +215,148 @@ export const ImportNotesModal: React.FC<ImportNotesModalProps> = ({
             e.preventDefault();
             setDragActive(false);
             const file = e.dataTransfer.files?.[0];
-            if (file) {
-              void handleFileSelected(file);
-            }
+            if (file) void handleFileSelected(file);
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <span style={{ fontSize: 13.5, fontWeight: 500 }}>
-              {fileName ? `Selected file: ${fileName}` : 'Import a UTF-8 .txt or .md file, or paste text below'}
-            </span>
-            <span className="field-hint">
-              Supported: UTF-8 plain text, .txt, .md · Up to {INPUT_BUDGET.MAX_ACTIVE_SOURCES} active sources ({activeSourceCount}/{INPUT_BUDGET.MAX_ACTIVE_SOURCES} used) · Max {INPUT_BUDGET.MAX_SOURCE_CHARS.toLocaleString()} characters per source.
-            </span>
+          <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+            <div style={{ fontWeight: 500 }}>
+              {origin === 'file' && fileName ? `File: ${fileName}` : 'Paste below, or add a file'}
+            </div>
+            <div className="field-hint" data-testid="import-limits-hint">
+              UTF-8 .txt or .md. Up to {INPUT_BUDGET.MAX_SOURCE_CHARS.toLocaleString('en-US')}{' '}
+              characters per source, {INPUT_BUDGET.MAX_ACTIVE_SOURCES} sources per project (
+              {activeSourceCount} used). Longer text is rejected, never cut short.
+            </div>
           </div>
-
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            {mode === 'replace' && isSampleWorkspace && (
+          <div className="inline-actions">
+            {showSampleRevision && (
               <button
                 type="button"
-                className="btn btn-secondary"
-                onClick={handleLoadSampleRev2}
+                className="btn"
+                onClick={loadSampleRevision}
                 data-testid="load-sample-rev2-btn"
               >
-                Load sample revision 2
+                Use the sample revision 2
               </button>
             )}
             <input
               ref={fileInputRef}
               type="file"
-              accept=".txt,.md,.markdown,text/plain,text/markdown"
+              accept=".txt,.md,text/plain,text/markdown"
               className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
               data-testid="source-file-input"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) {
-                  void handleFileSelected(file);
-                }
                 e.target.value = '';
+                if (file) void handleFileSelected(file);
               }}
             />
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => fileInputRef.current?.click()}
-            >
+            <button type="button" className="btn" onClick={() => fileInputRef.current?.click()}>
               <Upload size={14} aria-hidden="true" />
               Choose file
             </button>
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px 150px', gap: 10 }}>
-          <div className="field-group">
+        <div className="import-meta-grid">
+          <div className="field">
             <label className="field-label" htmlFor="src-title-field">
               Title
             </label>
             <input
               id="src-title-field"
               type="text"
-              className="text-input"
-              placeholder="e.g., Architecture review notes"
+              className="input"
+              placeholder="For example: Tuesday planning chat"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               data-testid="source-title-input"
+              data-autofocus
             />
           </div>
-
-          <div className="field-group">
+          <div className="field">
             <label className="field-label" htmlFor="src-author-field">
               Author (optional)
             </label>
             <input
               id="src-author-field"
               type="text"
-              className="text-input"
-              placeholder="Optional"
+              className="input"
               value={author}
               onChange={(e) => setAuthor(e.target.value)}
+              data-testid="source-author-input"
             />
           </div>
-
-          <div className="field-group">
+          <div className="field">
             <label className="field-label" htmlFor="src-date-field">
               Date (optional)
             </label>
             <input
               id="src-date-field"
               type="date"
-              className="text-input"
+              className="input"
               value={recordedDate}
               onChange={(e) => setRecordedDate(e.target.value)}
+              data-testid="source-date-input"
             />
           </div>
         </div>
+        <span className="field-hint" style={{ marginTop: -6 }}>
+          If you leave the date empty it is recorded as unknown. Rebrief never guesses a date.
+        </span>
 
         {mode === 'replace' && (
-          <div className="field-group">
+          <div className="field">
             <label className="field-label" htmlFor="src-change-summary">
               What changed (optional)
             </label>
             <input
               id="src-change-summary"
               type="text"
-              className="text-input"
-              placeholder="Short note describing what changed in this revision"
+              className="input"
+              placeholder="A short note for your future self"
               value={changeSummary}
               onChange={(e) => setChangeSummary(e.target.value)}
+              data-testid="source-change-summary-input"
             />
           </div>
         )}
 
-        <div className="field-group">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <div className="field">
+          <div className="callout-row">
             <label className="field-label" htmlFor="src-content-field">
-              Notes content
+              Notes
             </label>
             <span
               className="field-hint"
-              style={{ color: overCharLimit ? 'var(--error-text)' : undefined }}
+              style={overLimit ? { color: 'var(--error-text)', fontWeight: 500 } : undefined}
+              data-testid="source-char-counter"
             >
-              {content.length.toLocaleString()} / {INPUT_BUDGET.MAX_SOURCE_CHARS.toLocaleString()} characters
+              {content.length.toLocaleString('en-US')} of{' '}
+              {INPUT_BUDGET.MAX_SOURCE_CHARS.toLocaleString('en-US')} characters
             </span>
           </div>
           <textarea
             id="src-content-field"
-            className="textarea-input"
-            style={{ minHeight: 200 }}
-            placeholder="Paste chat transcript, decision notes, or progress log here…"
+            className="textarea"
+            style={{ minHeight: 220 }}
+            placeholder="Paste a chat transcript, meeting notes, a decision record or a progress log."
             value={content}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => {
+              setContent(e.target.value);
+              if (origin === 'file') setOrigin('paste');
+            }}
             data-testid="source-content-textarea"
           />
         </div>
 
         {error && (
-          <div
-            className="callout-box callout-error"
-            role="alert"
-            data-testid="source-import-error"
-          >
+          <div className="callout callout--error" role="alert" data-testid="source-import-error">
             {error}
           </div>
         )}
-
-        <div className="modal-footer">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={submitting}
-            data-testid="submit-source-btn"
-          >
-            {submitting
-              ? 'Saving…'
-              : mode === 'replace'
-                ? 'Save new revision'
-                : 'Add notes'}
-          </button>
-        </div>
       </form>
     </ModalDialog>
   );

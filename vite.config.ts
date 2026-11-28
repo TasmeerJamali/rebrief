@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Build-time precache manifest injector for Rebrief's offline Service Worker.
- * Ensures hashed JS/CSS/font assets are precached on initial Service Worker install
- * so first-visit offline reload works without an extra online reload.
+ * Writes the list of built files into the service worker at build time.
+ * Hashed JS and CSS and the bundled woff2 fonts are precached when the worker installs, so the
+ * app reloads offline after a single visit. The cache name is a hash of those files, so each
+ * build gets its own cache and the previous one is removed on activation.
  */
 function rebriefOfflineSwPlugin(): Plugin {
   let outDir = 'dist';
@@ -28,7 +29,7 @@ function rebriefOfflineSwPlugin(): Plugin {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
           if (entry.isDirectory()) {
             collectDir(path.join(dir, entry.name), `${prefix}/${entry.name}`);
-          } else if (/\.(js|css|woff2?|svg|png|webmanifest)$/i.test(entry.name)) {
+          } else if (/\.(js|css|woff2|svg|png|webmanifest)$/i.test(entry.name)) {
             builtAssets.push(`${prefix}/${entry.name}`);
           }
         }

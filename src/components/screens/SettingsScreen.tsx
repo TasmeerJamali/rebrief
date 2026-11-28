@@ -1,32 +1,38 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { formatDateTime } from '../primitives/format';
 import { createStableId } from '../../domain/crypto';
 import { INPUT_BUDGET } from '../../domain/limits';
+import type { Workspace } from '../../domain/types';
 import {
+  DEFAULT_CLOUD_MODEL_NAME,
   readResolvedFirebaseCloudConfig,
   saveSessionFirebaseConfigOverride,
   verifyAppCheckAttestation,
   type BrowserLocalAiEnvironmentReport,
 } from '../../ai/firebaseRuntime';
-import { runCapabilityGateOnDeviceProbe } from '../../ai/onDeviceExtractor';
-import { runCapabilityGateCloudProbe } from '../../ai/cloudSynthesizer';
+import { ClassifiedAiError } from '../../ai/errorHandling';
+import { runOnDeviceSelfTest } from '../../ai/onDeviceExtractor';
+import { runCloudSelfTest } from '../../ai/cloudSynthesizer';
 import {
   recordCapabilityObservation,
   type CapabilityObservationLog,
 } from '../../storage/indexedDbStore';
+import type { SettingsTab } from '../../state/useRebriefController';
+import { ModalDialog } from '../primitives/ModalDialog';
 
 interface SettingsScreenProps {
-  readonly activeTab: 'device' | 'cloud' | 'data' | 'diagnostics';
-  readonly onChangeTab: (tab: 'device' | 'cloud' | 'data' | 'diagnostics') => void;
+  readonly activeTab: SettingsTab;
+  readonly onChangeTab: (tab: SettingsTab) => void;
   readonly envReport: BrowserLocalAiEnvironmentReport | null;
-  readonly hasObservedLocalExecution: boolean;
-  readonly hasObservedCloudExecution: boolean;
+  readonly latestOnDeviceRun: CapabilityObservationLog | null;
+  readonly latestCloudRun: CapabilityObservationLog | null;
   readonly preparingLocalModel: boolean;
   readonly prepareProgress: number | null;
   readonly prepareError: string | null;
   readonly actorLabel: string;
   readonly chunkCharLimit: number;
   readonly workspaceCount: number;
-  readonly activeWorkspaceName: string | null;
+  readonly activeWorkspace: Workspace | null;
   readonly activeSourceCount: number;
   readonly recordCount: number;
   readonly snapshotCount: number;
@@ -34,25 +40,50 @@ interface SettingsScreenProps {
   readonly observations: readonly CapabilityObservationLog[];
   readonly onChangeActorLabel: (next: string) => void;
   readonly onChangeChunkCharLimit: (next: number) => void;
-  readonly onPrepareLocalAi: () => Promise<void>;
+  readonly onPrepareLocalAi: () => void;
   readonly onRefreshEnv: () => Promise<void>;
   readonly onPurgeQuarantined: () => Promise<void>;
+  readonly onRenameProject: (name: string) => Promise<void>;
   readonly onDeleteCurrentProject: () => Promise<void>;
+}
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'device', label: 'This device' },
+  { id: 'cloud', label: 'Cloud' },
+  { id: 'data', label: 'Local data' },
+  { id: 'diagnostics', label: 'Diagnostics' },
+];
+
+const ACTION_LABEL: Record<CapabilityObservationLog['action'], string> = {
+  probe_environment: 'Environment check',
+  prepare_local_ai: 'Prepare on-device model',
+  test_on_device: 'On-device test',
+  test_in_cloud: 'Cloud test',
+  extract_source_on_device: 'On-device suggestions',
+  synthesize_cloud_continuation: 'Cloud suggestions',
+};
+
+
+function describeFailure(err: unknown): string {
+  if (err instanceof ClassifiedAiError) {
+    return `${err.category}: ${err.message}`;
+  }
+  return err instanceof Error ? err.message : String(err);
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   activeTab,
   onChangeTab,
   envReport,
-  hasObservedLocalExecution,
-  hasObservedCloudExecution,
+  latestOnDeviceRun,
+  latestCloudRun,
   preparingLocalModel,
   prepareProgress,
   prepareError,
   actorLabel,
   chunkCharLimit,
   workspaceCount,
-  activeWorkspaceName,
+  activeWorkspace,
   activeSourceCount,
   recordCount,
   snapshotCount,
@@ -63,43 +94,46 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onPrepareLocalAi,
   onRefreshEnv,
   onPurgeQuarantined,
+  onRenameProject,
   onDeleteCurrentProject,
 }) => {
-  // Cloud configuration form state
+  // Cloud configuration override (developer convenience, this browser session only)
   const [apiKey, setApiKey] = useState('');
   const [authDomain, setAuthDomain] = useState('');
   const [projectId, setProjectId] = useState('');
   const [appId, setAppId] = useState('');
   const [recaptchaSiteKey, setRecaptchaSiteKey] = useState('');
-  const [cloudModelName, setCloudModelName] = useState('gemini-4-hydrogen');
+  const [cloudModelName, setCloudModelName] = useState(DEFAULT_CLOUD_MODEL_NAME);
   const [limitedUseTokens, setLimitedUseTokens] = useState(false);
   const [devDebugToken, setDevDebugToken] = useState('');
   const [cloudSaveMessage, setCloudSaveMessage] = useState<string | null>(null);
-  const [appCheckStatus, setAppCheckStatus] = useState<{
-    ok: boolean;
-    detail: string;
-  } | null>(null);
+  const [appCheckStatus, setAppCheckStatus] = useState<{ ok: boolean; detail: string } | null>(null);
+  const [checkingAppCheck, setCheckingAppCheck] = useState(false);
 
-  // Secondary Diagnostics probe states (honest observed outcomes only)
-  const [runningLocalProbe, setRunningLocalProbe] = useState(false);
-  const [localProbeState, setLocalProbeState] = useState<{
+  const [localTest, setLocalTest] = useState<{
     ok: boolean;
-    observedSource: string;
-    egressCount: number | null;
-    latencyMs: number;
-    output: string;
+    headline: string;
+    lines: string[];
   } | null>(null);
-
-  const [runningCloudProbe, setRunningCloudProbe] = useState(false);
-  const [cloudProbeState, setCloudProbeState] = useState<{
+  const [runningLocalTest, setRunningLocalTest] = useState(false);
+  const [cloudTest, setCloudTest] = useState<{
     ok: boolean;
-    observedSource: string;
-    modelName: string | null;
-    latencyMs: number;
-    output: string;
+    headline: string;
+    lines: string[];
   } | null>(null);
+  const [runningCloudTest, setRunningCloudTest] = useState(false);
 
-  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
+  const [nameDraft, setNameDraft] = useState(activeWorkspace?.name ?? '');
+  const [renameState, setRenameState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    setNameDraft(activeWorkspace?.name ?? '');
+    setRenameState('idle');
+  }, [activeWorkspace?.id, activeWorkspace?.name]);
 
   useEffect(() => {
     const resolved = readResolvedFirebaseCloudConfig();
@@ -126,39 +160,57 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       appId: appId.trim(),
       recaptchaEnterpriseSiteKey: recaptchaSiteKey.trim(),
       useLimitedUseAppCheckTokens: limitedUseTokens,
-      cloudModelName: cloudModelName.trim() || 'gemini-4-hydrogen',
+      cloudModelName: cloudModelName.trim() || DEFAULT_CLOUD_MODEL_NAME,
       devDebugToken: import.meta.env.DEV ? devDebugToken.trim() || undefined : undefined,
     });
     await onRefreshEnv();
+    const after = readResolvedFirebaseCloudConfig();
     setCloudSaveMessage(
-      'Updated session Firebase and App Check configuration. Active SDK runtime will use the updated credentials and site key immediately.',
+      after.config?.configSource === 'session_override'
+        ? 'These settings are now in use for this browser session. The next cloud request uses them.'
+        : 'Some required values are missing, so these settings were not applied.',
     );
   };
 
   const handleClearCloudConfig = async () => {
     saveSessionFirebaseConfigOverride(null);
     setAppCheckStatus(null);
-    setCloudSaveMessage('Cleared session configuration override.');
+    setCloudSaveMessage('Session settings cleared. The settings built into this app are in use.');
     await onRefreshEnv();
   };
 
   const handleVerifyAppCheck = async () => {
-    const res = await verifyAppCheckAttestation();
-    setAppCheckStatus(res);
+    if (checkingAppCheck) return;
+    setCheckingAppCheck(true);
+    try {
+      setAppCheckStatus(await verifyAppCheckAttestation());
+    } finally {
+      setCheckingAppCheck(false);
+    }
   };
 
-  const handleRunLocalProbe = async () => {
-    if (runningLocalProbe) return;
-    setRunningLocalProbe(true);
+  const handleRunLocalTest = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setRunningLocalTest(true);
     const onlineAtStart = navigator.onLine;
     try {
-      const res = await runCapabilityGateOnDeviceProbe();
-      setLocalProbeState({
-        ok: true,
-        observedSource: `${res.observedInferenceSource} (SDK "${res.rawSdkInferenceSource}")`,
-        egressCount: res.egress.supported ? res.egress.cloudModelRequestsObserved : null,
-        latencyMs: res.latencyMs,
-        output: JSON.stringify(res.parsed, null, 2),
+      const res = await runOnDeviceSelfTest();
+      const egressLine = res.egress.supported
+        ? `Requests to cloud model endpoints observed by the browser during the test: ${res.egress.cloudModelRequestsObserved}.`
+        : 'This browser cannot report network requests for the test window.';
+      setLocalTest({
+        ok: res.observedInferenceSource === 'ON_DEVICE',
+        headline:
+          res.observedInferenceSource === 'ON_DEVICE'
+            ? `Processed on this device in ${res.latencyMs} ms.`
+            : `Unexpected source reported: ${res.observedInferenceSource}.`,
+        lines: [
+          `SDK inferenceSource: "${res.rawSdkInferenceSource}".`,
+          egressLine,
+          `Network at start: ${onlineAtStart ? 'online' : 'offline'}.`,
+          `Model output: ${JSON.stringify(res.parsed)}`,
+        ],
       });
       await recordCapabilityObservation({
         id: createStableId('obs'),
@@ -167,21 +219,22 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         requestedMode: 'ONLY_ON_DEVICE',
         observedInferenceSource: res.observedInferenceSource === 'ON_DEVICE' ? 'ON_DEVICE' : 'NONE',
         rawSdkInferenceSource: res.rawSdkInferenceSource,
-        observedCloudEgressCount: res.egress.cloudModelRequestsObserved,
-        ok: true,
+        observedCloudEgressCount: res.egress.supported
+          ? res.egress.cloudModelRequestsObserved
+          : undefined,
+        ok: res.observedInferenceSource === 'ON_DEVICE',
         latencyMs: res.latencyMs,
         onlineAtStart,
-        detail: `Probe succeeded: inferenceSource="${res.rawSdkInferenceSource}", cloudRequestsObserved=${res.egress.cloudModelRequestsObserved}.`,
+        detail: `Fixed synthetic test. ${egressLine}`,
       });
-      await onRefreshEnv();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setLocalProbeState({
+      setLocalTest({
         ok: false,
-        observedSource: 'NONE (Execution error)',
-        egressCount: null,
-        latencyMs: 0,
-        output: msg,
+        headline: 'The on-device test did not complete.',
+        lines: [
+          describeFailure(err),
+          'No result was produced. A failed test says nothing about what was or was not transmitted.',
+        ],
       });
       await recordCapabilityObservation({
         id: createStableId('obs'),
@@ -193,26 +246,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         ok: false,
         latencyMs: 0,
         onlineAtStart,
-        detail: msg,
+        detail: describeFailure(err),
       });
-      await onRefreshEnv();
     } finally {
-      setRunningLocalProbe(false);
+      busyRef.current = false;
+      setRunningLocalTest(false);
+      await onRefreshEnv();
     }
   };
 
-  const handleRunCloudProbe = async () => {
-    if (runningCloudProbe) return;
-    setRunningCloudProbe(true);
+  const handleRunCloudTest = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setRunningCloudTest(true);
     const onlineAtStart = navigator.onLine;
     try {
-      const res = await runCapabilityGateCloudProbe();
-      setCloudProbeState({
-        ok: true,
-        observedSource: `${res.observedInferenceSource} (SDK "${res.rawSdkInferenceSource}")`,
-        modelName: res.modelName,
-        latencyMs: res.latencyMs,
-        output: JSON.stringify(res.parsed, null, 2),
+      const res = await runCloudSelfTest();
+      setCloudTest({
+        ok: res.observedInferenceSource === 'IN_CLOUD',
+        headline:
+          res.observedInferenceSource === 'IN_CLOUD'
+            ? `Processed in the cloud by ${res.modelName} in ${res.latencyMs} ms.`
+            : `Unexpected source reported: ${res.observedInferenceSource}.`,
+        lines: [
+          `SDK inferenceSource: "${res.rawSdkInferenceSource}".`,
+          'The request carried an App Check token; the model would have refused it otherwise.',
+          `Model output: ${JSON.stringify(res.parsed)}`,
+        ],
       });
       await recordCapabilityObservation({
         id: createStableId('obs'),
@@ -221,20 +281,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         requestedMode: 'ONLY_IN_CLOUD',
         observedInferenceSource: res.observedInferenceSource === 'IN_CLOUD' ? 'IN_CLOUD' : 'NONE',
         rawSdkInferenceSource: res.rawSdkInferenceSource,
-        ok: true,
+        ok: res.observedInferenceSource === 'IN_CLOUD',
         latencyMs: res.latencyMs,
         onlineAtStart,
-        detail: `Cloud probe succeeded (${res.modelName}): inferenceSource="${res.rawSdkInferenceSource}".`,
+        detail: `Fixed synthetic test with ${res.modelName}. No project data was sent.`,
       });
-      await onRefreshEnv();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setCloudProbeState({
+      setCloudTest({
         ok: false,
-        observedSource: 'NONE (Execution error)',
-        modelName: null,
-        latencyMs: 0,
-        output: msg,
+        headline: 'The cloud test did not complete.',
+        lines: [describeFailure(err)],
       });
       await recordCapabilityObservation({
         id: createStableId('obs'),
@@ -246,577 +302,685 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         ok: false,
         latencyMs: 0,
         onlineAtStart,
-        detail: msg,
+        detail: describeFailure(err),
       });
-      await onRefreshEnv();
     } finally {
-      setRunningCloudProbe(false);
+      busyRef.current = false;
+      setRunningCloudTest(false);
+      await onRefreshEnv();
     }
   };
 
-  const prepLabel =
-    envReport?.availability === 'available'
-      ? 'Ready on this device'
-      : envReport?.availability === 'downloadable'
-        ? 'Available to download'
-        : envReport?.availability === 'downloading'
-          ? 'Downloading…'
-          : envReport?.availability === 'unavailable'
-            ? 'Unavailable on this profile/device'
-            : 'Unsupported browser';
+  const availability = envReport?.availability ?? null;
+  const modelStatusText =
+    availability === null
+      ? 'Checking...'
+      : availability === 'available'
+        ? 'Ready. The model is downloaded and can be used.'
+        : availability === 'downloadable'
+          ? 'Needs a one-time download before first use.'
+          : availability === 'downloading'
+            ? 'Downloading.'
+            : availability === 'unavailable'
+              ? 'Chrome reports that the model cannot run on this device or profile.'
+              : 'Not available in this browser.';
 
   return (
-    <div className="settings-stage" data-testid="settings-screen">
-      <div className="settings-container">
-        <div className="segmented-tabs" role="tablist" aria-label="Settings sections">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'device'}
-            className={`seg-tab ${activeTab === 'device' ? 'seg-tab-active' : ''}`}
-            onClick={() => onChangeTab('device')}
-            data-testid="settings-tab-device"
-          >
-            This device
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'cloud'}
-            className={`seg-tab ${activeTab === 'cloud' ? 'seg-tab-active' : ''}`}
-            onClick={() => onChangeTab('cloud')}
-            data-testid="settings-tab-cloud"
-          >
-            Cloud
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'data'}
-            className={`seg-tab ${activeTab === 'data' ? 'seg-tab-active' : ''}`}
-            onClick={() => onChangeTab('data')}
-            data-testid="settings-tab-data"
-          >
-            Local data
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'diagnostics'}
-            className={`seg-tab ${activeTab === 'diagnostics' ? 'seg-tab-active' : ''}`}
-            onClick={() => onChangeTab('diagnostics')}
-            data-testid="settings-tab-diagnostics"
-          >
-            Diagnostics
-          </button>
+    <div className="settings" data-testid="settings-screen">
+      <div className="settings-inner">
+        <div className="seg" role="tablist" aria-label="Settings sections" style={{ alignSelf: 'flex-start' }}>
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className="seg-item"
+              onClick={() => onChangeTab(tab.id)}
+              data-testid={`settings-tab-${tab.id}`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        {/* 1. THIS DEVICE */}
         {activeTab === 'device' && (
           <>
-            <section className="settings-card">
-              <h3>On-device AI &amp; offline readiness</h3>
-              <div className="kv-grid">
-                <div className="kv-item">
-                  <span className="kv-label">Browser</span>
-                  <span className="kv-value" data-testid="detected-browser">
-                    {envReport?.userAgentSummary ?? 'Checking…'}
+            <section className="settings-section">
+              <h2 className="settings-section-title">On-device AI</h2>
+              <p className="settings-section-intro">
+                Your notes are read by a model that runs inside this browser. They are not sent to a
+                server for this, and if the model cannot run, nothing is sent to the cloud instead.
+              </p>
+              <ul className="status-list">
+                <li>
+                  <span className="status-list-key">Browser</span>
+                  <span className="status-list-value" data-testid="detected-browser">
+                    {envReport?.browserSummary ?? 'Checking...'}
                   </span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">Model preparation</span>
-                  <span className="kv-value" data-testid="local-availability-status">
-                    {prepLabel}
+                </li>
+                <li>
+                  <span className="status-list-key">On-device model</span>
+                  <span className="status-list-value" data-testid="local-availability-status">
+                    {modelStatusText}
                   </span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">Observed local execution</span>
-                  <span className="kv-value" data-testid="observed-local-execution-status">
-                    {hasObservedLocalExecution
-                      ? 'Processed on this device'
-                      : 'No completed run observed yet'}
+                </li>
+                <li>
+                  <span className="status-list-key">Last on-device run</span>
+                  <span className="status-list-value" data-testid="observed-local-execution-status">
+                    {latestOnDeviceRun
+                      ? `Processed on this device, ${formatDateTime(latestOnDeviceRun.recordedAt)}.`
+                      : 'No completed run yet. "Ready" only means the model is prepared.'}
                   </span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">Offline app shell</span>
-                  <span className="kv-value" data-testid="offline-shell-status">
+                </li>
+                <li>
+                  <span className="status-list-key">Works offline</span>
+                  <span className="status-list-value" data-testid="offline-shell-status">
                     {envReport?.appShellCachedOffline
-                      ? 'Cached for offline open'
-                      : 'Not cached (dev server or first install pending)'}
+                      ? 'Yes. The app itself is saved in this browser and reloads without a connection.'
+                      : 'Not yet. The hosted app saves itself for offline use on first load.'}
+                  </span>
+                </li>
+              </ul>
+
+              {preparingLocalModel && (
+                <div role="status">
+                  <div className="progress-track" aria-hidden="true">
+                    <div className="progress-fill" style={{ width: `${prepareProgress ?? 0}%` }} />
+                  </div>
+                  <span className="field-hint">
+                    Preparing the on-device model{prepareProgress !== null ? `: ${prepareProgress}%` : ''}.
+                    A first download can take several minutes.
                   </span>
                 </div>
-              </div>
+              )}
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div className="inline-actions">
+                {(availability === 'downloadable' || availability === 'downloading') && (
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    disabled={preparingLocalModel}
+                    onClick={onPrepareLocalAi}
+                    data-testid="prepare-local-ai-btn"
+                  >
+                    {preparingLocalModel ? 'Preparing...' : 'Prepare on-device AI'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  disabled={preparingLocalModel || !envReport?.hasPromptApiGlobal}
-                  onClick={() => void onPrepareLocalAi()}
-                  data-testid="prepare-local-ai-btn"
-                >
-                  {preparingLocalModel
-                    ? `Preparing on-device AI (${prepareProgress ?? 0}%)…`
-                    : 'Prepare local AI'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
+                  className="btn"
                   onClick={() => void onRefreshEnv()}
                   data-testid="refresh-capabilities-btn"
                 >
-                  Refresh status
+                  Check again
                 </button>
               </div>
 
               {prepareError && (
-                <div className="callout-box callout-error" data-testid="prepare-local-ai-error">
+                <div className="callout callout--error" role="alert" data-testid="prepare-local-ai-error">
                   {prepareError}
                 </div>
               )}
 
-              <div className="field-hint">
-                Desktop Chrome 139+ setup: enable <code>chrome://flags/#prompt-api</code>,{' '}
-                <code>chrome://flags/#prompt-api-multimodal-input</code>, and{' '}
-                <code>chrome://flags/#gemma4-for-built-in-ai</code> (where available), then relaunch Chrome. Raw notes always stay in local storage and never fall back to cloud models.
-              </div>
+              <details className="details">
+                <summary>If the on-device model is not available</summary>
+                <ol style={{ margin: '8px 0 0', paddingLeft: 20 }}>
+                  <li>Use Chrome on a desktop computer (Windows, macOS, Linux or ChromeOS).</li>
+                  <li>
+                    Open <code>chrome://flags</code>, search for "Gemma 4 for Built-in AI", enable it,
+                    and relaunch Chrome. This is the setting named in the #BuildHybridAI FAQ for
+                    Gemini Nano 4.
+                  </li>
+                  <li>
+                    Chrome needs free disk space for the model (about 22 GB free) and either a GPU
+                    with more than 4 GB of memory or 16 GB of RAM.
+                  </li>
+                  <li>Come back here and choose "Prepare on-device AI".</li>
+                </ol>
+                <p style={{ marginTop: 8 }}>
+                  Rebrief can observe that a response was produced on the device. It cannot see
+                  which model version Chrome used; Chrome shows that at{' '}
+                  <code>chrome://on-device-internals</code>.
+                </p>
+              </details>
             </section>
 
-            <section className="settings-card">
-              <h3>Reviewer &amp; local request preferences</h3>
-              <div className="field-group">
+            <section className="settings-section">
+              <h2 className="settings-section-title">Preferences</h2>
+              <div className="field" style={{ maxWidth: 340 }}>
                 <label className="field-label" htmlFor="settings-actor-input">
-                  Reviewer name on confirmations
+                  Your name on confirmations
                 </label>
                 <input
                   id="settings-actor-input"
                   type="text"
-                  className="text-input"
-                  style={{ maxWidth: 320 }}
+                  className="input"
                   value={actorLabel}
                   onChange={(e) => onChangeActorLabel(e.target.value)}
                   data-testid="actor-label-input"
                 />
                 <span className="field-hint">
-                  Recorded locally on confirmation timestamps for your own handoff notes. Does not authenticate identity.
+                  Written next to what you confirm. It is a label you type and does not prove who you
+                  are.
                 </span>
               </div>
 
-              <div className="field-group">
-                <label className="field-label" htmlFor="settings-chunk-range">
-                  On-device extraction chunk size: {chunkCharLimit.toLocaleString()} characters
-                </label>
-                <input
-                  id="settings-chunk-range"
-                  type="range"
-                  min={INPUT_BUDGET.MIN_ON_DEVICE_CHUNK_CHARS}
-                  max={INPUT_BUDGET.MAX_ON_DEVICE_CHUNK_CHARS}
-                  step={200}
-                  style={{ maxWidth: 360 }}
-                  value={chunkCharLimit}
-                  onChange={(e) => onChangeChunkCharLimit(Number(e.target.value))}
-                />
-                <span className="field-hint">
-                  Smaller chunks keep single-turn requests well within Chrome’s on-device token window.
-                </span>
-              </div>
+              <details className="details">
+                <summary>Advanced</summary>
+                <div className="field" style={{ marginTop: 8, maxWidth: 420 }}>
+                  <label className="field-label" htmlFor="settings-chunk-range">
+                    Text given to the on-device model per request:{' '}
+                    {chunkCharLimit.toLocaleString('en-US')} characters
+                  </label>
+                  <input
+                    id="settings-chunk-range"
+                    type="range"
+                    min={INPUT_BUDGET.MIN_ON_DEVICE_CHUNK_CHARS}
+                    max={INPUT_BUDGET.MAX_ON_DEVICE_CHUNK_CHARS}
+                    step={200}
+                    value={chunkCharLimit}
+                    onChange={(e) => onChangeChunkCharLimit(Number(e.target.value))}
+                    data-testid="chunk-size-range"
+                  />
+                  <span className="field-hint">
+                    Longer notes are read in parts of this size. A source can hold up to{' '}
+                    {INPUT_BUDGET.MAX_SOURCE_CHARS.toLocaleString('en-US')} characters, which is a
+                    storage limit and far more than the model reads at once. Lower this if the model
+                    reports that a part was too long.
+                  </span>
+                </div>
+              </details>
             </section>
           </>
         )}
 
-        {/* 2. CLOUD */}
         {activeTab === 'cloud' && (
-          <section className="settings-card">
-            <h3>Firebase AI Logic &amp; App Check (Cloud suggestions)</h3>
-            <p className="field-hint" style={{ margin: 0 }}>
-              Optional cloud suggestions use <code>ONLY_IN_CLOUD</code> strictly on approved outgoing packets. Updating credentials or your reCAPTCHA Enterprise site key takes effect immediately without requiring a page reset.
+          <section className="settings-section">
+            <h2 className="settings-section-title">Cloud suggestions</h2>
+            <p className="settings-section-intro">
+              Optional. Only "Suggest next steps" uses the cloud, and only with the exact text you
+              approve in that dialog. Requests go through Firebase AI Logic and are protected by
+              Firebase App Check.
             </p>
+            <ul className="status-list">
+              <li>
+                <span className="status-list-key">Setup</span>
+                <span className="status-list-value" data-testid="cloud-config-status">
+                  {envReport?.cloudConfigured
+                    ? `Set up for Firebase project "${envReport.cloudProjectId}"${envReport.cloudConfigSource === 'session_override' ? ' (settings entered for this session)' : ''}.`
+                    : (envReport?.cloudConfigIssue ?? 'Checking...')}
+                </span>
+              </li>
+              <li>
+                <span className="status-list-key">Cloud model</span>
+                <span className="status-list-value">{envReport?.cloudModelName ?? DEFAULT_CLOUD_MODEL_NAME}</span>
+              </li>
+              <li>
+                <span className="status-list-key">Last cloud run</span>
+                <span className="status-list-value" data-testid="observed-cloud-execution-status">
+                  {latestCloudRun
+                    ? `Processed in the cloud, ${formatDateTime(latestCloudRun.recordedAt)}.`
+                    : 'No completed cloud run yet.'}
+                </span>
+              </li>
+            </ul>
 
-            <div className="kv-grid">
-              <div className="kv-item">
-                <span className="kv-label">Configuration status</span>
-                <span className="kv-value" data-testid="cloud-config-status">
-                  {envReport?.cloudConfigured ? 'Configured' : 'Not configured'}
-                </span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">Observed cloud execution</span>
-                <span className="kv-value">
-                  {hasObservedCloudExecution
-                    ? 'Processed in cloud'
-                    : 'No completed cloud run observed yet'}
-                </span>
-              </div>
+            <div className="inline-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={!envReport?.cloudConfigured || checkingAppCheck}
+                onClick={() => void handleVerifyAppCheck()}
+                data-testid="verify-appcheck-btn"
+              >
+                {checkingAppCheck ? 'Checking...' : 'Check App Check now'}
+              </button>
             </div>
 
-            {envReport?.cloudConfigIssue && (
-              <div className="callout-box callout-warning">{envReport.cloudConfigIssue}</div>
-            )}
-
-            <form
-              onSubmit={(e) => void handleSaveCloudConfig(e)}
-              style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-            >
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cfg-project-id">
-                    Firebase Project ID
-                  </label>
-                  <input
-                    id="cfg-project-id"
-                    type="text"
-                    className="text-input"
-                    value={projectId}
-                    onChange={(e) => setProjectId(e.target.value)}
-                    data-testid="cloud-project-id-input"
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cfg-api-key">
-                    Firebase Web API Key
-                  </label>
-                  <input
-                    id="cfg-api-key"
-                    type="password"
-                    className="text-input"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    data-testid="cloud-api-key-input"
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cfg-app-id">
-                    Firebase App ID
-                  </label>
-                  <input
-                    id="cfg-app-id"
-                    type="text"
-                    className="text-input"
-                    value={appId}
-                    onChange={(e) => setAppId(e.target.value)}
-                    data-testid="cloud-app-id-input"
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cfg-recaptcha-key">
-                    reCAPTCHA Enterprise Site Key
-                  </label>
-                  <input
-                    id="cfg-recaptcha-key"
-                    type="text"
-                    className="text-input"
-                    value={recaptchaSiteKey}
-                    onChange={(e) => setRecaptchaSiteKey(e.target.value)}
-                    data-testid="cloud-recaptcha-key-input"
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cfg-auth-domain">
-                    Auth Domain (optional)
-                  </label>
-                  <input
-                    id="cfg-auth-domain"
-                    type="text"
-                    className="text-input"
-                    value={authDomain}
-                    onChange={(e) => setAuthDomain(e.target.value)}
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cfg-model-name">
-                    Cloud Model Name
-                  </label>
-                  <input
-                    id="cfg-model-name"
-                    type="text"
-                    className="text-input"
-                    value={cloudModelName}
-                    onChange={(e) => setCloudModelName(e.target.value)}
-                    data-testid="cloud-model-name-input"
-                  />
-                </div>
-              </div>
-
-              {import.meta.env.DEV && (
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cfg-debug-token">
-                    Local Dev App Check Debug Token (development only)
-                  </label>
-                  <input
-                    id="cfg-debug-token"
-                    type="password"
-                    className="text-input"
-                    placeholder="true or registered debug UUID"
-                    value={devDebugToken}
-                    onChange={(e) => setDevDebugToken(e.target.value)}
-                  />
-                </div>
-              )}
-
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13.5 }}>
-                <input
-                  type="checkbox"
-                  checked={limitedUseTokens}
-                  onChange={(e) => setLimitedUseTokens(e.target.checked)}
-                />
-                <span>Use limited-use App Check tokens</span>
-              </label>
-
-              {cloudSaveMessage && (
-                <div className="callout-box" data-testid="cloud-config-saved-banner">
-                  {cloudSaveMessage}
-                </div>
-              )}
-
-              {appCheckStatus && (
-                <div
-                  className={`callout-box ${appCheckStatus.ok ? '' : 'callout-error'}`}
-                  data-testid="appcheck-status-box"
-                >
-                  {appCheckStatus.detail}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  data-testid="save-cloud-config-btn"
-                >
-                  Save cloud configuration
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void handleVerifyAppCheck()}
-                  data-testid="verify-appcheck-btn"
-                >
-                  Verify App Check
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => void handleClearCloudConfig()}
-                >
-                  Clear session override
-                </button>
-              </div>
-            </form>
-          </section>
-        )}
-
-        {/* 3. LOCAL DATA */}
-        {activeTab === 'data' && (
-          <section className="settings-card">
-            <h3>Local IndexedDB storage</h3>
-            <div className="kv-grid">
-              <div className="kv-item">
-                <span className="kv-label">Saved projects</span>
-                <span className="kv-value">{workspaceCount}</span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">Current project</span>
-                <span className="kv-value">{activeWorkspaceName ?? 'None'}</span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">Active sources</span>
-                <span className="kv-value">
-                  {activeSourceCount} / {INPUT_BUDGET.MAX_ACTIVE_SOURCES}
-                </span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">Items &amp; snapshots</span>
-                <span className="kv-value">
-                  {recordCount} items · {snapshotCount} snapshots
-                </span>
-              </div>
-            </div>
-
-            {quarantinedCount > 0 && (
-              <div className="callout-box callout-warning" data-testid="quarantined-proposals-box">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-                  <span>
-                    {quarantinedCount} legacy cloud item{quarantinedCount === 1 ? ' was' : 's were'} quarantined during database upgrade because project ownership was unrecorded, preventing cross-project leakage.
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => void onPurgeQuarantined()}
-                  >
-                    Clear quarantined items
-                  </button>
-                </div>
+            {appCheckStatus && (
+              <div
+                className={`callout ${appCheckStatus.ok ? 'callout--accent' : 'callout--error'}`}
+                role="status"
+                data-testid="appcheck-status-box"
+              >
+                {appCheckStatus.detail}
               </div>
             )}
 
-            {activeWorkspaceName && (
-              <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
-                {confirmDeleteProject ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 13.5, color: 'var(--error-text)' }}>
-                      Permanently delete “{activeWorkspaceName}” and all of its sources, items, snapshots, and cloud suggestions?
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={() => {
-                        setConfirmDeleteProject(false);
-                        void onDeleteCurrentProject();
-                      }}
-                      data-testid="confirm-delete-project-btn"
-                    >
-                      Delete permanently
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => setConfirmDeleteProject(false)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => setConfirmDeleteProject(true)}
-                    data-testid="delete-workspace-btn"
-                  >
-                    Delete current project…
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* 4. SECONDARY DIAGNOSTICS */}
-        {activeTab === 'diagnostics' && (
-          <>
-            <section className="settings-card">
-              <h3>Live runtime probes &amp; observed egress</h3>
-              <p className="field-hint" style={{ margin: 0 }}>
-                Runs bounded diagnostic probes through Firebase AI Logic and reports actual observed outcomes and browser Resource Timing cloud egress counts—never inferring “no fallback” merely from an error.
-              </p>
-
-              <div className="kv-grid">
-                <div className="kv-item">
-                  <span className="kv-label">Prompt API global</span>
-                  <span className="kv-value" data-testid="prompt-api-present">
-                    {envReport?.hasPromptApiGlobal
-                      ? 'Present (window.LanguageModel)'
-                      : 'Absent'}
-                  </span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-label">Network state</span>
-                  <span className="kv-value">
-                    {envReport?.online ? 'Online' : 'Offline'}
-                  </span>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={runningLocalProbe}
-                  onClick={() => void handleRunLocalProbe()}
-                  data-testid="run-on-device-probe-btn"
-                >
-                  {runningLocalProbe ? 'Running on-device probe…' : 'Run ONLY_ON_DEVICE probe'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={runningCloudProbe}
-                  onClick={() => void handleRunCloudProbe()}
-                  data-testid="run-cloud-probe-btn"
-                >
-                  {runningCloudProbe
-                    ? 'Running synthetic cloud probe…'
-                    : 'Run synthetic ONLY_IN_CLOUD probe'}
-                </button>
-              </div>
-
-              {localProbeState && (
-                <div
-                  className={`callout-box ${localProbeState.ok ? '' : 'callout-error'}`}
-                  data-testid="on-device-probe-result"
-                >
-                  <div>
-                    <strong>Observed inferenceSource:</strong>{' '}
-                    <span data-testid="on-device-inference-source">
-                      {localProbeState.observedSource}
-                    </span>
-                    {localProbeState.latencyMs > 0 && ` · ${localProbeState.latencyMs}ms`}
-                    {localProbeState.egressCount !== null &&
-                      ` · Cloud model requests observed in Resource Timing: ${localProbeState.egressCount}`}
-                  </div>
-                  <pre className="raw-markdown-pre">{localProbeState.output}</pre>
-                </div>
-              )}
-
-              {cloudProbeState && (
-                <div
-                  className={`callout-box ${cloudProbeState.ok ? '' : 'callout-error'}`}
-                  data-testid="cloud-probe-result"
-                >
-                  <div>
-                    <strong>Observed inferenceSource:</strong>{' '}
-                    <span data-testid="cloud-inference-source">
-                      {cloudProbeState.observedSource}
-                    </span>
-                    {cloudProbeState.modelName && ` · Model: ${cloudProbeState.modelName}`}
-                    {cloudProbeState.latencyMs > 0 && ` · ${cloudProbeState.latencyMs}ms`}
-                  </div>
-                  <pre className="raw-markdown-pre">{cloudProbeState.output}</pre>
-                </div>
-              )}
-
-              {envReport?.complianceNote && (
-                <p className="field-hint" style={{ margin: 0 }}>
-                  {envReport.complianceNote}
+            <details className="details">
+              <summary>Use different Firebase settings for this session</summary>
+              <form
+                onSubmit={(e) => void handleSaveCloudConfig(e)}
+                className="form-stack"
+                style={{ marginTop: 10 }}
+              >
+                <p className="field-hint">
+                  For developers running their own copy. Values are kept for this browser session
+                  only. Correcting a value here replaces the running Firebase configuration, App
+                  Check included, without a reload.
                 </p>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label className="field-label" htmlFor="cfg-project-id">
+                      Firebase project ID
+                    </label>
+                    <input
+                      id="cfg-project-id"
+                      type="text"
+                      className="input"
+                      autoComplete="off"
+                      value={projectId}
+                      onChange={(e) => setProjectId(e.target.value)}
+                      data-testid="cloud-project-id-input"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="cfg-api-key">
+                      Web API key
+                    </label>
+                    <input
+                      id="cfg-api-key"
+                      type="password"
+                      className="input"
+                      autoComplete="off"
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      data-testid="cloud-api-key-input"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="cfg-app-id">
+                      App ID
+                    </label>
+                    <input
+                      id="cfg-app-id"
+                      type="text"
+                      className="input"
+                      autoComplete="off"
+                      value={appId}
+                      onChange={(e) => setAppId(e.target.value)}
+                      data-testid="cloud-app-id-input"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="cfg-recaptcha-key">
+                      reCAPTCHA Enterprise site key
+                    </label>
+                    <input
+                      id="cfg-recaptcha-key"
+                      type="text"
+                      className="input"
+                      autoComplete="off"
+                      value={recaptchaSiteKey}
+                      onChange={(e) => setRecaptchaSiteKey(e.target.value)}
+                      data-testid="cloud-recaptcha-key-input"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="cfg-auth-domain">
+                      Auth domain (optional)
+                    </label>
+                    <input
+                      id="cfg-auth-domain"
+                      type="text"
+                      className="input"
+                      autoComplete="off"
+                      value={authDomain}
+                      onChange={(e) => setAuthDomain(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="cfg-model-name">
+                      Cloud model
+                    </label>
+                    <input
+                      id="cfg-model-name"
+                      type="text"
+                      className="input"
+                      autoComplete="off"
+                      value={cloudModelName}
+                      onChange={(e) => setCloudModelName(e.target.value)}
+                      data-testid="cloud-model-name-input"
+                    />
+                  </div>
+                </div>
+
+                {import.meta.env.DEV && (
+                  <div className="field">
+                    <label className="field-label" htmlFor="cfg-debug-token">
+                      App Check debug token (local development only)
+                    </label>
+                    <input
+                      id="cfg-debug-token"
+                      type="password"
+                      className="input"
+                      autoComplete="off"
+                      value={devDebugToken}
+                      onChange={(e) => setDevDebugToken(e.target.value)}
+                    />
+                    <span className="field-hint">
+                      Never part of a production build. Register the token in the Firebase console
+                      before using it.
+                    </span>
+                  </div>
+                )}
+
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={limitedUseTokens}
+                    onChange={(e) => setLimitedUseTokens(e.target.checked)}
+                  />
+                  <span>Use limited-use App Check tokens (for replay protection)</span>
+                </label>
+
+                {cloudSaveMessage && (
+                  <div className="callout" role="status" data-testid="cloud-config-saved-banner">
+                    {cloudSaveMessage}
+                  </div>
+                )}
+
+                <div className="inline-actions">
+                  <button type="submit" className="btn btn--primary" data-testid="save-cloud-config-btn">
+                    Use these settings
+                  </button>
+                  <button type="button" className="btn btn--quiet" onClick={() => void handleClearCloudConfig()}>
+                    Clear session settings
+                  </button>
+                </div>
+              </form>
+            </details>
+          </section>
+        )}
+
+        {activeTab === 'data' && (
+          <>
+            <section className="settings-section">
+              <h2 className="settings-section-title">What is stored, and where</h2>
+              <p className="settings-section-intro">
+                Everything is kept in this browser's own storage on this device. There are no
+                accounts and nothing is synced. Clearing this site's data in Chrome removes it.
+              </p>
+              <ul className="status-list">
+                <li>
+                  <span className="status-list-key">Projects in this browser</span>
+                  <span className="status-list-value">{workspaceCount}</span>
+                </li>
+                <li>
+                  <span className="status-list-key">Open project</span>
+                  <span className="status-list-value">{activeWorkspace?.name ?? 'None'}</span>
+                </li>
+                <li>
+                  <span className="status-list-key">In the open project</span>
+                  <span className="status-list-value">
+                    {activeSourceCount} of {INPUT_BUDGET.MAX_ACTIVE_SOURCES} sources, {recordCount} item
+                    {recordCount === 1 ? '' : 's'}, {snapshotCount} saved handoff
+                    {snapshotCount === 1 ? '' : 's'}
+                  </span>
+                </li>
+              </ul>
+
+              {dataError && (
+                <div className="callout callout--error" role="alert">
+                  {dataError}
+                </div>
+              )}
+
+              {quarantinedCount > 0 && (
+                <div className="callout callout--warning" data-testid="quarantined-proposals-box">
+                  <div className="callout-row">
+                    <span>
+                      {quarantinedCount} older cloud suggestion{quarantinedCount === 1 ? '' : 's'} could
+                      not be matched to a project after an update, so {quarantinedCount === 1 ? 'it is' : 'they are'}{' '}
+                      set aside and not shown in any project.
+                    </span>
+                    <button type="button" className="btn" onClick={() => void onPurgeQuarantined()}>
+                      Remove {quarantinedCount === 1 ? 'it' : 'them'}
+                    </button>
+                  </div>
+                </div>
               )}
             </section>
 
-            <section className="settings-card">
-              <h3>Recorded session observations ({observations.length})</h3>
-              {observations.length === 0 ? (
-                <p className="field-hint" style={{ margin: 0 }}>
-                  No diagnostic or inference runs recorded yet.
-                </p>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {observations.slice(0, 15).map((obs) => (
-                    <div
-                      key={obs.id}
-                      style={{
-                        padding: '8px 10px',
-                        border: '1px solid var(--border-subtle)',
-                        borderRadius: 'var(--radius-sm)',
-                        fontSize: 12.5,
-                        background: 'var(--bg-app)',
+            {activeWorkspace && (
+              <section className="settings-section">
+                <h2 className="settings-section-title">This project</h2>
+                <form
+                  className="field"
+                  style={{ maxWidth: 420 }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!nameDraft.trim() || nameDraft.trim() === activeWorkspace.name) return;
+                    setRenameState('saving');
+                    onRenameProject(nameDraft)
+                      .then(() => setRenameState('saved'))
+                      .catch(() => setRenameState('error'));
+                  }}
+                >
+                  <label className="field-label" htmlFor="settings-project-name">
+                    Project name
+                  </label>
+                  <div className="inline-actions" style={{ flexWrap: 'nowrap' }}>
+                    <input
+                      id="settings-project-name"
+                      type="text"
+                      className="input"
+                      value={nameDraft}
+                      onChange={(e) => {
+                        setNameDraft(e.target.value);
+                        setRenameState('idle');
                       }}
+                      data-testid="project-name-input"
+                    />
+                    <button
+                      type="submit"
+                      className="btn"
+                      disabled={
+                        renameState === 'saving' ||
+                        !nameDraft.trim() ||
+                        nameDraft.trim() === activeWorkspace.name
+                      }
+                      data-testid="rename-project-btn"
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                        <strong>
-                          {obs.action} · {obs.requestedMode} → {obs.observedInferenceSource}
-                        </strong>
-                        <span className="mono">{new Date(obs.recordedAt).toLocaleTimeString()}</span>
-                      </div>
-                      <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
-                        {obs.detail}
-                      </div>
-                    </div>
+                      Rename
+                    </button>
+                  </div>
+                  <span className="field-hint" role="status">
+                    {renameState === 'saved'
+                      ? 'Renamed.'
+                      : renameState === 'error'
+                        ? 'The name could not be saved.'
+                        : 'Renaming does not affect saved handoffs.'}
+                  </span>
+                </form>
+
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn--danger"
+                    onClick={() => setConfirmDeleteOpen(true)}
+                    data-testid="delete-workspace-btn"
+                  >
+                    Delete this project
+                  </button>
+                </div>
+              </section>
+            )}
+          </>
+        )}
+
+        {activeTab === 'diagnostics' && (
+          <>
+            <section className="settings-section">
+              <h2 className="settings-section-title">Run a test</h2>
+              <p className="settings-section-intro">
+                Each test sends one fixed, synthetic request through Firebase AI Logic and reports
+                what was observed. No project data is used. A test that fails is reported as a
+                failure and proves nothing else.
+              </p>
+
+              <div className="inline-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={runningLocalTest || runningCloudTest}
+                  onClick={() => void handleRunLocalTest()}
+                  data-testid="run-on-device-probe-btn"
+                >
+                  {runningLocalTest ? 'Testing on this device...' : 'Test on-device AI'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={runningLocalTest || runningCloudTest || !envReport?.cloudConfigured}
+                  title={envReport?.cloudConfigured ? undefined : 'Cloud suggestions are not set up in this build.'}
+                  onClick={() => void handleRunCloudTest()}
+                  data-testid="run-cloud-probe-btn"
+                >
+                  {runningCloudTest ? 'Testing the cloud...' : 'Test cloud AI'}
+                </button>
+              </div>
+
+              {localTest && (
+                <div
+                  className={`callout ${localTest.ok ? 'callout--accent' : 'callout--error'}`}
+                  role="status"
+                  data-testid="on-device-probe-result"
+                >
+                  <strong data-testid="on-device-inference-source">{localTest.headline}</strong>
+                  {localTest.lines.map((line) => (
+                    <span key={line}>{line}</span>
                   ))}
                 </div>
+              )}
+
+              {cloudTest && (
+                <div
+                  className={`callout ${cloudTest.ok ? 'callout--accent' : 'callout--error'}`}
+                  role="status"
+                  data-testid="cloud-probe-result"
+                >
+                  <strong data-testid="cloud-inference-source">{cloudTest.headline}</strong>
+                  {cloudTest.lines.map((line) => (
+                    <span key={line}>{line}</span>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="settings-section">
+              <h2 className="settings-section-title">How this build is wired</h2>
+              <dl className="kv">
+                <dt>Reading raw notes</dt>
+                <dd>
+                  Firebase AI Logic, mode <code>ONLY_ON_DEVICE</code>. No fallback mode is used
+                  anywhere.
+                </dd>
+                <dt>Suggesting next steps</dt>
+                <dd>
+                  Firebase AI Logic, mode <code>ONLY_IN_CLOUD</code>, model{' '}
+                  <code>{envReport?.cloudModelName ?? DEFAULT_CLOUD_MODEL_NAME}</code>, with App Check.
+                </dd>
+                <dt>Prompt API in this browser</dt>
+                <dd data-testid="prompt-api-present">
+                  {envReport?.hasPromptApiGlobal ? 'Present' : 'Absent'}
+                </dd>
+                <dt>Network</dt>
+                <dd>{envReport?.online ? 'Online' : 'Offline'}</dd>
+                <dt>Offline app shell</dt>
+                <dd>
+                  {envReport?.appShellCachedOffline ? 'Cached' : 'Not cached'}
+                  {envReport?.serviceWorkerControlled ? ', service worker active' : ''}
+                </dd>
+              </dl>
+            </section>
+
+            <section className="settings-section">
+              <h2 className="settings-section-title">Recent runs</h2>
+              {observations.length === 0 ? (
+                <p className="field-hint">Nothing has run yet.</p>
+              ) : (
+                <ul className="log-list" data-testid="observation-log">
+                  {observations.slice(0, 20).map((obs) => (
+                    <li key={obs.id}>
+                      <span className="log-head">
+                        <span>
+                          {ACTION_LABEL[obs.action]}:{' '}
+                          {obs.ok
+                            ? obs.observedInferenceSource === 'ON_DEVICE'
+                              ? 'processed on this device'
+                              : obs.observedInferenceSource === 'IN_CLOUD'
+                                ? 'processed in the cloud'
+                                : 'completed'
+                            : 'did not complete'}
+                        </span>
+                        <span className="field-hint">{formatDateTime(obs.recordedAt)}</span>
+                      </span>
+                      <span className="log-detail">
+                        {obs.detail}
+                        {obs.observedCloudEgressCount !== undefined
+                          ? ` Cloud model requests observed: ${obs.observedCloudEgressCount}.`
+                          : ''}
+                        {obs.onlineAtStart ? '' : ' Started while offline.'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
           </>
         )}
       </div>
+
+      <ModalDialog
+        open={confirmDeleteOpen}
+        onClose={() => {
+          if (!deleting) setConfirmDeleteOpen(false);
+        }}
+        title="Delete this project?"
+        testId="delete-project-dialog"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn--quiet"
+              disabled={deleting}
+              onClick={() => setConfirmDeleteOpen(false)}
+              data-autofocus
+            >
+              Keep project
+            </button>
+            <button
+              type="button"
+              className="btn btn--danger"
+              disabled={deleting}
+              onClick={() => {
+                setDeleting(true);
+                setDataError(null);
+                onDeleteCurrentProject()
+                  .then(() => setConfirmDeleteOpen(false))
+                  .catch((err: unknown) => {
+                    setConfirmDeleteOpen(false);
+                    setDataError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setDeleting(false));
+              }}
+              data-testid="confirm-delete-project-btn"
+            >
+              {deleting ? 'Deleting...' : 'Delete project'}
+            </button>
+          </>
+        }
+      >
+        <p>
+          "{activeWorkspace?.name}" and everything in it will be removed from this browser: its
+          sources, items, saved handoffs and cloud suggestions.
+        </p>
+        <p className="field-hint">
+          This cannot be undone. Handoffs you already copied or downloaded are not affected.
+        </p>
+      </ModalDialog>
     </div>
   );
 };

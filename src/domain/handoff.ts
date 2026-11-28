@@ -13,6 +13,7 @@ import type {
   EvidenceRecord,
   HandoffRecordEntry,
   HandoffSnapshot,
+  QuotationMatchStatus,
   Source,
   SourceManifestEntry,
   SourceRevision,
@@ -22,7 +23,13 @@ import type {
 export { evaluateSnapshotFreshness, evaluateProposalFreshness, verifySnapshotContentIntegrity };
 export type { FreshnessEvaluation };
 
-function toHandoffRecordEntry(
+export const STATUS_LABEL_CURRENT = 'Current';
+export const STATUS_LABEL_STALE = 'Stale - needs review';
+
+export const STATIC_COPY_NOTICE =
+  'This is a static copy. If you paste it into another assistant it will not update itself when the project changes, and changes made elsewhere that were never imported here are unknown to it.';
+
+export function toHandoffRecordEntry(
   record: EvidenceRecord,
   sourcesById: ReadonlyMap<string, Source>,
   revisionsById: ReadonlyMap<string, SourceRevision>,
@@ -35,7 +42,7 @@ function toHandoffRecordEntry(
     statement: record.statement,
     rationale: record.rationale,
     sourceId: record.sourceId,
-    sourceTitle: source?.title ?? 'Deleted or Unknown Source',
+    sourceTitle: source?.title ?? rev?.titleSnapshot ?? 'Unknown source',
     sourceRevisionId: record.sourceRevisionId,
     sourceRevisionNumber: rev?.revisionNumber ?? 0,
     sourceRevisionHash: rev?.contentHash ?? 'unknown',
@@ -50,11 +57,76 @@ function toHandoffRecordEntry(
   };
 }
 
+export interface HandoffContentGroups {
+  readonly activeDecisions: HandoffRecordEntry[];
+  readonly activeConstraints: HandoffRecordEntry[];
+  readonly openTasks: HandoffRecordEntry[];
+  readonly confirmedCompleteTasks: HandoffRecordEntry[];
+  readonly unresolvedQuestions: HandoffRecordEntry[];
+  readonly supersededRecords: HandoffRecordEntry[];
+  readonly needsReviewCount: number;
+  readonly ineligibleExcludedCount: number;
+}
+
 /**
- * Creates an immutable, deterministic HandoffSnapshot from eligible confirmed records,
- * unresolved questions, and active source manifest.
- * Independently verifies that every confirmed record is backed by an active source's current revision;
- * ineligible records are excluded and mark the snapshot needs_review at creation.
+ * Selects what belongs in a handoff from the live ledger.
+ *
+ * The lifecycle flag is not trusted on its own: every confirmed or open item must also cite an
+ * active source at its current revision. Items that fail that check are left out and counted,
+ * so a handoff can never present deleted or outdated evidence as current.
+ */
+export function collectHandoffContent(params: {
+  sources: readonly Source[];
+  revisions: readonly SourceRevision[];
+  records: readonly EvidenceRecord[];
+}): HandoffContentGroups {
+  const sourcesById = new Map(params.sources.map((s) => [s.id, s]));
+  const revisionsById = new Map(params.revisions.map((r) => [r.id, r]));
+  const toEntry = (r: EvidenceRecord) => toHandoffRecordEntry(r, sourcesById, revisionsById);
+
+  const eligibleAccepted: EvidenceRecord[] = [];
+  const eligibleUnresolved: EvidenceRecord[] = [];
+  let ineligibleExcludedCount = 0;
+
+  for (const r of params.records) {
+    if (r.lifecycleState !== 'accepted' && r.lifecycleState !== 'unresolved') {
+      continue;
+    }
+    if (!isRecordBackingEligible(r, sourcesById, revisionsById)) {
+      ineligibleExcludedCount += 1;
+      continue;
+    }
+    if (r.lifecycleState === 'accepted') {
+      eligibleAccepted.push(r);
+    } else {
+      eligibleUnresolved.push(r);
+    }
+  }
+
+  return {
+    activeDecisions: eligibleAccepted.filter((r) => r.type === 'decision').map(toEntry),
+    activeConstraints: eligibleAccepted.filter((r) => r.type === 'constraint').map(toEntry),
+    openTasks: eligibleAccepted
+      .filter((r) => r.type === 'task' && r.taskStatus !== 'user_confirmed_complete')
+      .map(toEntry),
+    confirmedCompleteTasks: eligibleAccepted
+      .filter((r) => r.type === 'task' && r.taskStatus === 'user_confirmed_complete')
+      .map(toEntry),
+    // Confirmed questions are still open questions; unresolved items of any type are carried
+    // forward as things the next session must not treat as settled.
+    unresolvedQuestions: [
+      ...eligibleAccepted.filter((r) => r.type === 'question'),
+      ...eligibleUnresolved,
+    ].map(toEntry),
+    supersededRecords: params.records.filter((r) => r.lifecycleState === 'superseded').map(toEntry),
+    needsReviewCount: params.records.filter((r) => r.lifecycleState === 'needs_review').length,
+    ineligibleExcludedCount,
+  };
+}
+
+/**
+ * Creates an immutable handoff snapshot from the live ledger.
+ * Its core is deterministic: no model is involved in selecting or wording any entry.
  */
 export async function createHandoffSnapshot(params: {
   workspace: Workspace;
@@ -65,14 +137,13 @@ export async function createHandoffSnapshot(params: {
   nowIso?: string;
 }): Promise<HandoffSnapshot> {
   const now = params.nowIso ?? new Date().toISOString();
-  const sourcesById = new Map(params.sources.map((s) => [s.id, s]));
   const revisionsById = new Map(params.revisions.map((r) => [r.id, r]));
 
   const activeSources = params.sources.filter((s) => s.status === 'active');
   const sourceManifest: SourceManifestEntry[] = activeSources.map((src) => {
     const rev = revisionsById.get(src.currentRevisionId);
     if (!rev) {
-      throw new Error(`Missing current revision "${src.currentRevisionId}" for source "${src.id}".`);
+      throw new Error(`The current revision of "${src.title}" is missing from storage.`);
     }
     return {
       sourceId: src.id,
@@ -87,62 +158,15 @@ export async function createHandoffSnapshot(params: {
     };
   });
 
-  const needsReviewRecords = params.records.filter(
-    (r) => r.lifecycleState === 'needs_review',
-  );
+  const content = collectHandoffContent({
+    sources: params.sources,
+    revisions: params.revisions,
+    records: params.records,
+  });
 
-  // Independently check source/revision eligibility on all accepted records (never trust accepted flag alone)
-  const ineligibleAccepted: EvidenceRecord[] = [];
-  const eligibleAcceptedRecords: EvidenceRecord[] = [];
-
-  for (const r of params.records) {
-    if (r.lifecycleState !== 'accepted') {
-      continue;
-    }
-    if (!isRecordBackingEligible(r, sourcesById, revisionsById)) {
-      ineligibleAccepted.push(r);
-      continue;
-    }
-    eligibleAcceptedRecords.push(r);
-  }
-
-  const activeDecisions = eligibleAcceptedRecords
-    .filter((r) => r.type === 'decision')
-    .map((r) => toHandoffRecordEntry(r, sourcesById, revisionsById));
-
-  const activeConstraints = eligibleAcceptedRecords
-    .filter((r) => r.type === 'constraint')
-    .map((r) => toHandoffRecordEntry(r, sourcesById, revisionsById));
-
-  const openTasks = eligibleAcceptedRecords
-    .filter((r) => r.type === 'task' && r.taskStatus !== 'user_confirmed_complete')
-    .map((r) => toHandoffRecordEntry(r, sourcesById, revisionsById));
-
-  const confirmedCompleteTasks = eligibleAcceptedRecords
-    .filter((r) => r.type === 'task' && r.taskStatus === 'user_confirmed_complete')
-    .map((r) => toHandoffRecordEntry(r, sourcesById, revisionsById));
-
-  const unresolvedQuestions = params.records
-    .filter((r) => {
-      if (r.lifecycleState === 'unresolved') {
-        return true;
-      }
-      if (r.type === 'question' && r.lifecycleState === 'accepted') {
-        return isRecordBackingEligible(r, sourcesById, revisionsById);
-      }
-      return false;
-    })
-    .map((r) => toHandoffRecordEntry(r, sourcesById, revisionsById));
-
-  const supersededRecords = params.records
-    .filter((r) => r.lifecycleState === 'superseded')
-    .map((r) => toHandoffRecordEntry(r, sourcesById, revisionsById));
-
+  // A cloud suggestion is attached only if it belongs to this project and is still current.
   let usableCloudProposal: CloudContinuationProposal | null = null;
-  if (
-    params.cloudProposal &&
-    params.cloudProposal.workspaceId === params.workspace.id
-  ) {
+  if (params.cloudProposal && params.cloudProposal.workspaceId === params.workspace.id) {
     const propEval = evaluateProposalFreshness({
       proposal: params.cloudProposal,
       workspace: params.workspace,
@@ -156,19 +180,18 @@ export async function createHandoffSnapshot(params: {
   }
 
   const createdStaleReasons: string[] = [];
-  if (needsReviewRecords.length > 0) {
+  if (content.needsReviewCount > 0) {
     createdStaleReasons.push(
-      `${needsReviewRecords.length} item${needsReviewRecords.length === 1 ? '' : 's'} require change review.`,
+      `${content.needsReviewCount} item${content.needsReviewCount === 1 ? ' was' : 's were'} still waiting for change review when this handoff was saved.`,
     );
   }
-  if (ineligibleAccepted.length > 0) {
+  if (content.ineligibleExcludedCount > 0) {
     createdStaleReasons.push(
-      `${ineligibleAccepted.length} confirmed item${ineligibleAccepted.length === 1 ? '' : 's'} had deleted or outdated source references and were excluded until reviewed.`,
+      `${content.ineligibleExcludedCount} item${content.ineligibleExcludedCount === 1 ? '' : 's'} with deleted or outdated source evidence ${content.ineligibleExcludedCount === 1 ? 'was' : 'were'} left out.`,
     );
   }
 
   const freshness = createdStaleReasons.length > 0 ? 'needs_review' : 'current';
-  const staleReason = createdStaleReasons[0] ?? null;
 
   const materialBasis = computeSnapshotMaterialBasis({
     goal: params.workspace.goal,
@@ -177,27 +200,26 @@ export async function createHandoffSnapshot(params: {
     records: params.records,
   });
 
-  const snapshotId = createStableId('snap');
   const snapshotCore: Omit<HandoffSnapshot, 'snapshotHash'> = {
-    id: snapshotId,
-    schemaVersion: 2,
+    id: createStableId('snap'),
+    schemaVersion: 3,
     workspaceId: params.workspace.id,
     workspaceName: params.workspace.name,
     isSampleWorkspace: params.workspace.isSampleWorkspace,
     createdAt: now,
     freshness,
-    staleReason,
+    staleReason: createdStaleReasons[0] ?? null,
     createdStaleReasons,
-    ineligibleExcludedCount: ineligibleAccepted.length,
+    ineligibleExcludedCount: content.ineligibleExcludedCount,
     materialBasis,
     goal: params.workspace.goal,
-    activeDecisions,
-    activeConstraints,
-    openTasks,
-    confirmedCompleteTasks,
-    unresolvedQuestions,
-    supersededRecords,
-    needsReviewCountAtCreation: needsReviewRecords.length,
+    activeDecisions: content.activeDecisions,
+    activeConstraints: content.activeConstraints,
+    openTasks: content.openTasks,
+    confirmedCompleteTasks: content.confirmedCompleteTasks,
+    unresolvedQuestions: content.unresolvedQuestions,
+    supersededRecords: content.supersededRecords,
+    needsReviewCountAtCreation: content.needsReviewCount,
     sourceManifest,
     cloudProposal: usableCloudProposal,
   };
@@ -210,204 +232,205 @@ export async function createHandoffSnapshot(params: {
   });
 }
 
-function formatEntryBullet(entry: HandoffRecordEntry): string {
-  const lines: string[] = [];
-  const taskBadge =
-    entry.type === 'task'
-      ? entry.taskStatus === 'reported_complete'
-        ? ' [Reported complete — not confirmed by user]'
-        : entry.taskStatus === 'user_confirmed_complete'
-          ? ` [Confirmed complete by ${entry.taskConfirmedBy ?? 'user'}]`
-          : ' [Open]'
-      : '';
-  lines.push(`- **${entry.statement}**${taskBadge} (\`${entry.recordId}\`)`);
-  if (entry.rationale) {
-    lines.push(`  - Rationale: ${entry.rationale}`);
+export function describeQuoteStatus(status: QuotationMatchStatus): string {
+  return status === 'exact_unique'
+    ? 'quote found'
+    : status === 'exact_ambiguous'
+      ? 'quote appears more than once'
+      : 'quote not found';
+}
+
+function describeTaskState(entry: HandoffRecordEntry): string {
+  if (entry.taskStatus === 'reported_complete') {
+    return 'reported complete, not confirmed';
   }
-  const quoteTag =
-    entry.quotationStatus === 'exact_unique'
-      ? 'Quote found'
-      : entry.quotationStatus === 'exact_ambiguous'
-        ? 'Quote appears more than once'
-        : 'Quote not found';
+  if (entry.taskStatus === 'user_confirmed_complete') {
+    return `confirmed complete by ${entry.taskConfirmedBy ?? 'the project owner'}`;
+  }
+  return 'open';
+}
+
+function effectiveStatus(
+  snapshot: HandoffSnapshot,
+  liveEvaluation?: FreshnessEvaluation,
+): { freshness: 'current' | 'needs_review'; reasons: readonly string[] } {
+  if (liveEvaluation) {
+    return { freshness: liveEvaluation.freshness, reasons: liveEvaluation.staleReasons };
+  }
+  const reasons =
+    snapshot.createdStaleReasons && snapshot.createdStaleReasons.length > 0
+      ? snapshot.createdStaleReasons
+      : snapshot.staleReason
+        ? [snapshot.staleReason]
+        : [];
+  return { freshness: snapshot.freshness, reasons };
+}
+
+function formatEntry(entry: HandoffRecordEntry): string {
+  const lines: string[] = [];
+  const taskTag = entry.type === 'task' ? ` [${describeTaskState(entry)}]` : '';
+  lines.push(`- ${entry.statement}${taskTag}`);
+  if (entry.rationale) {
+    lines.push(`  - Why: ${entry.rationale}`);
+  }
+  const where = `${entry.sourceTitle}, revision ${entry.sourceRevisionNumber}`;
   if (entry.quotation) {
     lines.push(
-      `  - Evidence (${entry.sourceTitle}, rev #${entry.sourceRevisionNumber}, \`${entry.sourceRevisionId}\`, ${quoteTag}): "${entry.quotation}"`,
+      `  - Evidence (${where}; ${describeQuoteStatus(entry.quotationStatus)}): "${entry.quotation}"`,
     );
   } else {
-    lines.push(
-      `  - Source (${entry.sourceTitle}, rev #${entry.sourceRevisionNumber}, \`${entry.sourceRevisionId}\`, ${quoteTag})`,
-    );
+    lines.push(`  - Evidence (${where}): no quotation recorded`);
   }
-  if (entry.supersedesId) {
-    lines.push(`  - Supersedes prior item: \`${entry.supersedesId}\``);
+  if (entry.confirmedBy && entry.confirmedAt) {
+    lines.push(`  - Confirmed by ${entry.confirmedBy} on ${entry.confirmedAt.slice(0, 10)}`);
   }
+  lines.push(`  - Ref: \`${entry.recordId}\``);
   return lines.join('\n');
 }
 
+function section(title: string, entries: readonly HandoffRecordEntry[], emptyText: string): string[] {
+  return ['', `## ${title}`, entries.length > 0 ? entries.map(formatEntry).join('\n') : emptyText];
+}
+
+/**
+ * Renders a snapshot as Markdown for pasting into another assistant.
+ * When a live evaluation is supplied, its status is written into the export, so a stale
+ * snapshot always leaves the app labelled as stale together with the reasons.
+ */
 export function formatHandoffMarkdown(
   snapshot: HandoffSnapshot,
   liveEvaluation?: FreshnessEvaluation,
 ): string {
-  const effectiveFreshness = liveEvaluation?.freshness ?? snapshot.freshness;
-  const effectiveReasons =
-    liveEvaluation?.staleReasons && liveEvaluation.staleReasons.length > 0
-      ? liveEvaluation.staleReasons
-      : snapshot.createdStaleReasons && snapshot.createdStaleReasons.length > 0
-        ? snapshot.createdStaleReasons
-        : snapshot.staleReason
-          ? [snapshot.staleReason]
-          : [];
+  const status = effectiveStatus(snapshot, liveEvaluation);
+  const isCurrent = status.freshness === 'current';
 
-  const statusBanner =
-    effectiveFreshness === 'current'
-      ? 'CURRENT (matches confirmed decisions, project goal, and active source revisions)'
-      : `NEEDS REVIEW — STALE SNAPSHOT (${effectiveReasons[0] ?? 'Project inputs changed after creation'})`;
-
-  const sections: string[] = [
-    `# Rebrief Session Handoff — ${snapshot.workspaceName}`,
+  const out: string[] = [
+    `# Handoff: ${snapshot.workspaceName}`,
     '',
-    `- **Snapshot ID:** \`${snapshot.id}\``,
-    `- **Created At:** ${snapshot.createdAt}`,
-    `- **Current Status:** **${statusBanner}**`,
-    `- **Historical Content SHA-256:** \`${snapshot.snapshotHash}\``,
-    ...(snapshot.isSampleWorkspace
-      ? ['- **Dataset Notice:** Synthetic sample project for demonstration and testing.']
-      : []),
+    `- Status: **${isCurrent ? STATUS_LABEL_CURRENT : STATUS_LABEL_STALE}**`,
+    `- Saved: ${snapshot.createdAt}`,
+    `- Snapshot: \`${snapshot.id}\``,
   ];
-
-  if (effectiveFreshness === 'needs_review' && effectiveReasons.length > 0) {
-    sections.push(
-      '',
-      '### What Changed Since This Handoff',
-      ...effectiveReasons.map((r) => `- ${r}`),
-    );
+  if (snapshot.isSampleWorkspace) {
+    out.push('- Note: synthetic sample project, fictional content');
   }
 
-  sections.push(
-    '',
-    '> **Static Export Notice:** Copies pasted into another coding assistant do not update automatically when sources or decisions change, and unimported external edits remain unknown.',
-    '',
-    '## Project Goal',
-    snapshot.goal || '_No project goal recorded._',
-    '',
-    '## Confirmed Decisions',
-    snapshot.activeDecisions.length > 0
-      ? snapshot.activeDecisions.map(formatEntryBullet).join('\n')
-      : '_None confirmed._',
-    '',
-    '## Confirmed Constraints',
-    snapshot.activeConstraints.length > 0
-      ? snapshot.activeConstraints.map(formatEntryBullet).join('\n')
-      : '_None confirmed._',
-    '',
-    '## Open Work & Unconfirmed Tasks',
-    snapshot.openTasks.length > 0
-      ? snapshot.openTasks.map(formatEntryBullet).join('\n')
-      : '_No open tasks recorded._',
-    '',
-    '## Unresolved Questions',
-    snapshot.unresolvedQuestions.length > 0
-      ? snapshot.unresolvedQuestions.map(formatEntryBullet).join('\n')
-      : '_No unresolved questions recorded._',
+  if (!isCurrent) {
+    out.push(
+      '',
+      '> **This handoff is out of date.** The project changed after it was saved. Review the changes in Rebrief and save a new handoff before relying on it.',
+    );
+    if (status.reasons.length > 0) {
+      out.push('', '### What changed since this handoff', ...status.reasons.map((r) => `- ${r}`));
+    }
+  }
+
+  out.push('', '## Goal', snapshot.goal || '_No goal recorded._');
+  out.push(...section('Confirmed decisions', snapshot.activeDecisions, '_None confirmed._'));
+  out.push(...section('Constraints', snapshot.activeConstraints, '_None confirmed._'));
+  out.push(
+    ...section(
+      'Open work',
+      snapshot.openTasks,
+      '_No open tasks recorded._',
+    ),
+  );
+  if (snapshot.confirmedCompleteTasks.length > 0) {
+    out.push(
+      ...section(
+        'Completed work (confirmed by a person, not tested by this app)',
+        snapshot.confirmedCompleteTasks,
+        '',
+      ),
+    );
+  }
+  out.push(
+    ...section('Unresolved questions', snapshot.unresolvedQuestions, '_None recorded._'),
   );
 
-  if (snapshot.confirmedCompleteTasks.length > 0) {
-    sections.push(
-      '',
-      '## Confirmed Complete Tasks (Human Confirmation, Not App-Executed Tests)',
-      snapshot.confirmedCompleteTasks.map(formatEntryBullet).join('\n'),
-    );
-  }
-
   if (snapshot.supersededRecords.length > 0) {
-    sections.push(
+    out.push(
       '',
-      '## Superseded Decisions (Historical Context Only — Do Not Re-Apply)',
+      '## Superseded (history only, do not re-apply)',
       snapshot.supersededRecords
         .map(
           (r) =>
-            `- ~~${r.statement}~~ (\`${r.recordId}\`, ${r.sourceTitle} rev #${r.sourceRevisionNumber})`,
+            `- ~~${r.statement}~~ (${r.sourceTitle}, revision ${r.sourceRevisionNumber}; ref \`${r.recordId}\`)`,
         )
         .join('\n'),
     );
   }
 
   if (snapshot.cloudProposal) {
-    sections.push(
+    const p = snapshot.cloudProposal;
+    out.push(
       '',
-      '## Suggested Next Steps (Cloud Model Suggestions — Not Confirmed Decisions)',
-      `- **Execution:** \`${snapshot.cloudProposal.observedInferenceSource}\` (${snapshot.cloudProposal.modelName})`,
-      `- **Approved Packet Hash:** \`${snapshot.cloudProposal.approvalPacketHash}\``,
+      '## Suggested next steps (model suggestions, not confirmed decisions)',
+      `_Generated in the cloud by ${p.modelName} from content the project owner approved for sending. Nothing in this section has been confirmed._`,
       '',
-      snapshot.cloudProposal.summary,
-      '',
-      '### Suggested Actions',
-      snapshot.cloudProposal.recommendedNextActions.length > 0
-        ? snapshot.cloudProposal.recommendedNextActions
-            .map(
-              (a) =>
-                `- **${a.title}**: ${a.detail} _(refs: ${a.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})_`,
-            )
-            .join('\n')
-        : '_No validated suggestions._',
+      p.summary,
     );
-    if (snapshot.cloudProposal.openRisksAndQuestions.length > 0) {
-      sections.push(
+    if (p.recommendedNextActions.length > 0) {
+      out.push(
         '',
-        '### Suggested Risks & Open Questions',
-        snapshot.cloudProposal.openRisksAndQuestions
-          .map(
-            (q) =>
-              `- **${q.title}**: ${q.detail} _(refs: ${q.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})_`,
-          )
-          .join('\n'),
+        ...p.recommendedNextActions.map(
+          (a) =>
+            `- **${a.title}**: ${a.detail} (refs: ${a.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})`,
+        ),
+      );
+    }
+    if (p.openRisksAndQuestions.length > 0) {
+      out.push(
+        '',
+        '### Suggested risks and questions',
+        ...p.openRisksAndQuestions.map(
+          (q) =>
+            `- **${q.title}**: ${q.detail} (refs: ${q.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})`,
+        ),
       );
     }
   }
 
-  sections.push(
+  out.push(
     '',
-    '## Evidence & Source Manifest',
+    '## Sources',
     snapshot.sourceManifest.length > 0
       ? snapshot.sourceManifest
           .map(
             (m) =>
-              `- **${m.title}** (\`${m.sourceId}\`, rev #${m.revisionNumber} \`${m.revisionId}\`) — SHA-256: \`${m.contentHash}\` | Date: ${m.recordedDate ?? 'unknown'} | ${m.charCount.toLocaleString()} chars`,
+              `- ${m.title} - revision ${m.revisionNumber}, dated ${m.recordedDate ?? 'unknown'}, ${m.charCount.toLocaleString('en-US')} characters, sha256 \`${m.contentHash}\``,
           )
           .join('\n')
       : '_No active sources._',
     '',
+    '---',
+    `${STATIC_COPY_NOTICE}`,
+    `Content hash (sha256) of the saved snapshot: \`${snapshot.snapshotHash}\``,
+    '',
   );
 
-  return sections.join('\n');
+  return out.join('\n');
 }
+
+export const MANIFEST_FORMAT_ID = 'rebrief.handoff.manifest.v1';
 
 export function formatHandoffManifestJson(
   snapshot: HandoffSnapshot,
   liveEvaluation?: FreshnessEvaluation,
+  nowIso?: string,
 ): string {
-  const effectiveFreshness = liveEvaluation?.freshness ?? snapshot.freshness;
-  const effectiveReasons =
-    liveEvaluation?.staleReasons && liveEvaluation.staleReasons.length > 0
-      ? liveEvaluation.staleReasons
-      : snapshot.createdStaleReasons && snapshot.createdStaleReasons.length > 0
-        ? snapshot.createdStaleReasons
-        : snapshot.staleReason
-          ? [snapshot.staleReason]
-          : [];
-
+  const status = effectiveStatus(snapshot, liveEvaluation);
   return JSON.stringify(
     {
-      format: 'rebrief.handoff.manifest.v1',
-      exportedAt: new Date().toISOString(),
+      format: MANIFEST_FORMAT_ID,
+      exportedAt: nowIso ?? new Date().toISOString(),
       exportStatus: {
-        freshness: effectiveFreshness,
-        staleReason: effectiveReasons[0] ?? null,
-        staleReasons: effectiveReasons,
+        freshness: status.freshness,
+        label: status.freshness === 'current' ? STATUS_LABEL_CURRENT : STATUS_LABEL_STALE,
+        staleReason: status.reasons[0] ?? null,
+        staleReasons: status.reasons,
       },
-      notice:
-        'Static local export. Copies pasted into external assistants do not auto-update when sources change, and unimported external edits are unknown.',
+      notice: STATIC_COPY_NOTICE,
       snapshot,
     },
     null,
@@ -434,7 +457,8 @@ export interface ManifestComparisonReport {
 }
 
 /**
- * Compares a previously exported Rebrief JSON manifest against the current workspace state.
+ * Compares a previously exported manifest with the current project. Read-only: importing a
+ * manifest never changes the ledger.
  */
 export function compareManifestJsonWithWorkspace(params: {
   rawManifestJson: string;
@@ -447,7 +471,7 @@ export function compareManifestJsonWithWorkspace(params: {
   try {
     parsed = JSON.parse(params.rawManifestJson);
   } catch {
-    throw new Error('Imported manifest file is not valid JSON.');
+    throw new Error('That file is not valid JSON.');
   }
 
   const typed = parsed as {
@@ -459,14 +483,12 @@ export function compareManifestJsonWithWorkspace(params: {
   if (
     !parsed ||
     typeof parsed !== 'object' ||
-    typed.format !== 'rebrief.handoff.manifest.v1' ||
+    typed.format !== MANIFEST_FORMAT_ID ||
     !snap ||
     typeof snap.id !== 'string' ||
     !Array.isArray(snap.sourceManifest)
   ) {
-    throw new Error(
-      'File is not a valid Rebrief handoff manifest (expected format "rebrief.handoff.manifest.v1").',
-    );
+    throw new Error('That file is not a Rebrief handoff manifest.');
   }
 
   const sourcesById = new Map(params.sources.map((s) => [s.id, s]));
@@ -479,9 +501,9 @@ export function compareManifestJsonWithWorkspace(params: {
     if (!live || live.status === 'deleted') {
       return {
         sourceId: entry.sourceId,
-        title: entry.title,
+        title: String(entry.title),
         status: 'deleted_or_missing' as const,
-        baselineHash: entry.contentHash,
+        baselineHash: String(entry.contentHash),
         currentHash: null,
       };
     }
@@ -490,11 +512,8 @@ export function compareManifestJsonWithWorkspace(params: {
     return {
       sourceId: entry.sourceId,
       title: live.title,
-      status:
-        currentHash === entry.contentHash
-          ? ('unchanged' as const)
-          : ('revised' as const),
-      baselineHash: entry.contentHash,
+      status: currentHash === entry.contentHash ? ('unchanged' as const) : ('revised' as const),
+      baselineHash: String(entry.contentHash),
       currentHash,
     };
   });
@@ -504,8 +523,8 @@ export function compareManifestJsonWithWorkspace(params: {
   ).length;
 
   const baselineAccepted = new Set(
-    [...(snap.activeDecisions ?? []), ...(snap.activeConstraints ?? [])].map(
-      (d) => d.statement,
+    [...(snap.activeDecisions ?? []), ...(snap.activeConstraints ?? [])].map((d) =>
+      String(d.statement),
     ),
   );
   const currentAccepted = new Set(
@@ -543,10 +562,10 @@ export function compareManifestJsonWithWorkspace(params: {
 
   return {
     baselineSnapshotId: snap.id,
-    baselineCreatedAt: snap.createdAt,
+    baselineCreatedAt: String(snap.createdAt),
     baselineStatusAtExport: typed.exportStatus?.freshness ?? snap.freshness,
     goalChanged: params.workspace
-      ? params.workspace.goal.trim() !== (snap.goal ?? '').trim()
+      ? params.workspace.goal.trim() !== String(snap.goal ?? '').trim()
       : false,
     changedSources,
     newSourcesCount,

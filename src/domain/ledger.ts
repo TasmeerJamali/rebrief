@@ -1,16 +1,23 @@
 import { createStableId, deepFreeze, sha256Hex } from './crypto';
 import { validateSourceImportInput } from './limits';
-import { verifyQuotationAgainstSource } from './evidence';
+import { resolveQuotationAgainstSource, verifyQuotationAgainstSource } from './evidence';
 import type {
   CloudContinuationProposal,
   EvidenceRecord,
   EvidenceRecordType,
   HandoffSnapshot,
+  RecordOrigin,
   Source,
   SourceRevision,
   TaskCompletionState,
   Workspace,
 } from './types';
+
+/**
+ * Every material change to the ledger goes through the functions in this module.
+ * They are pure: they take the current state and return the next state, and they throw
+ * instead of producing a state that would let stale or deleted evidence count as current.
+ */
 
 export class EvidenceEligibilityError extends Error {
   constructor(message: string) {
@@ -28,6 +35,10 @@ export interface WorkspaceStateBundle {
   readonly cloudProposals: readonly CloudContinuationProposal[];
 }
 
+/**
+ * The single rule for "this evidence may back a current item": the source exists in this
+ * project, is not deleted, and the revision is that source's current revision.
+ */
 export function assertActiveCurrentSourceRevision(
   source: Source | undefined | null,
   revision: SourceRevision | undefined | null,
@@ -35,33 +46,44 @@ export function assertActiveCurrentSourceRevision(
 ): asserts source is Source {
   if (!source) {
     throw new EvidenceEligibilityError(
-      'Supporting source does not exist. Attach an active source revision or reject this item.',
+      'The supporting source no longer exists. Attach a passage from an active source or reject this item.',
     );
   }
   if (expectedWorkspaceId && source.workspaceId !== expectedWorkspaceId) {
-    throw new EvidenceEligibilityError(
-      'Supporting source belongs to a different project.',
-    );
+    throw new EvidenceEligibilityError('The supporting source belongs to a different project.');
   }
   if (source.status !== 'active') {
     throw new EvidenceEligibilityError(
-      `Source "${source.title}" was deleted. Deleted-source evidence cannot be confirmed as current; attach an active source passage or reject this item.`,
+      `"${source.title}" was deleted. Evidence from a deleted source cannot be confirmed as current. Attach a passage from an active source or reject this item.`,
     );
   }
   if (!revision) {
     throw new EvidenceEligibilityError(
-      `Missing supporting revision for source "${source.title}".`,
+      `The supporting revision of "${source.title}" is missing.`,
     );
   }
   if (revision.sourceId !== source.id) {
     throw new EvidenceEligibilityError(
-      `Revision "${revision.id}" does not belong to source "${source.title}".`,
+      `The supporting revision does not belong to "${source.title}".`,
     );
   }
   if (source.currentRevisionId !== revision.id) {
     throw new EvidenceEligibilityError(
-      `Revision #${revision.revisionNumber} of "${source.title}" is outdated. Review and confirm against current revision (${source.currentRevisionId}) instead.`,
+      `Revision #${revision.revisionNumber} of "${source.title}" is no longer the current revision. Review this item against the current revision.`,
     );
+  }
+}
+
+function isActiveCurrent(
+  source: Source | undefined | null,
+  revision: SourceRevision | undefined | null,
+  workspaceId: string,
+): boolean {
+  try {
+    assertActiveCurrentSourceRevision(source, revision, workspaceId);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -75,7 +97,7 @@ export function createWorkspace(params: {
   const now = params.nowIso ?? new Date().toISOString();
   return {
     id: createStableId('ws'),
-    name: params.name.trim() || 'Untitled Project',
+    name: params.name.trim() || 'Untitled project',
     goal: params.goal.trim(),
     isSampleWorkspace: Boolean(params.isSampleWorkspace),
     sampleLabel: params.sampleLabel ?? null,
@@ -93,8 +115,7 @@ export function updateWorkspaceMetadata(params: {
   const now = params.nowIso ?? new Date().toISOString();
   const nextName =
     params.name !== undefined ? params.name.trim() || params.workspace.name : params.workspace.name;
-  const nextGoal =
-    params.goal !== undefined ? params.goal.trim() : params.workspace.goal;
+  const nextGoal = params.goal !== undefined ? params.goal.trim() : params.workspace.goal;
 
   return {
     ...params.workspace,
@@ -128,6 +149,7 @@ export async function addSourceWithInitialRevision(params: {
   const sourceId = createStableId('src');
   const revisionId = createStableId('rev');
   const author = params.author?.trim() ? params.author.trim() : null;
+  // An undetermined date stays unknown (null). It is never filled in with "today".
   const recordedDate = params.recordedDate?.trim() ? params.recordedDate.trim() : null;
   const contentHash = await sha256Hex(validated.normalizedContent);
 
@@ -142,7 +164,7 @@ export async function addSourceWithInitialRevision(params: {
     content: validated.normalizedContent,
     contentHash,
     charCount: validated.charCount,
-    changeSummary: 'Initial import',
+    changeSummary: null,
     createdAt: now,
   });
 
@@ -165,10 +187,12 @@ export async function addSourceWithInitialRevision(params: {
 }
 
 /**
- * Replaces a source with a new immutable SourceRevision.
- * Conservatively marks dependent records as needs_review.
- * Historical snapshots remain immutable so their content hashes stay coherent;
- * evaluateSnapshotFreshness and evaluateProposalFreshness compute live staleness.
+ * Replaces a source with a new immutable revision.
+ *
+ * Invalidation is deliberately conservative and source-level: every live item that cites the
+ * source moves to `needs_review`, whether or not its quoted passage changed. The user then
+ * reaffirms or revises each one. Stored snapshots are not rewritten; their staleness is
+ * evaluated live against the new state.
  */
 export async function replaceSourceWithNewRevision(params: {
   state: WorkspaceStateBundle;
@@ -184,11 +208,10 @@ export async function replaceSourceWithNewRevision(params: {
   nextState: WorkspaceStateBundle;
   newRevision: SourceRevision;
   invalidatedRecordIds: string[];
-  invalidatedSnapshotIds: string[];
 }> {
   const existingSource = params.state.sources.find((s) => s.id === params.sourceId);
   if (!existingSource || existingSource.status === 'deleted') {
-    throw new Error(`Cannot replace missing or deleted source "${params.sourceId}".`);
+    throw new Error('This source no longer exists, so it cannot be replaced.');
   }
 
   const activeCount = params.state.sources.filter((s) => s.status === 'active').length;
@@ -201,19 +224,23 @@ export async function replaceSourceWithNewRevision(params: {
     fileName: params.fileName,
   });
 
-  const now = params.nowIso ?? new Date().toISOString();
-  const prevRevisions = params.state.revisions.filter(
-    (r) => r.sourceId === existingSource.id,
-  );
-  const nextRevNumber =
-    prevRevisions.reduce((max, r) => Math.max(max, r.revisionNumber), 0) + 1;
-  const revisionId = createStableId('rev');
   const contentHash = await sha256Hex(validated.normalizedContent);
+  const currentRevision = params.state.revisions.find(
+    (r) => r.id === existingSource.currentRevisionId,
+  );
+  if (currentRevision && currentRevision.contentHash === contentHash) {
+    throw new Error(
+      'The new text is identical to the current revision, so no new revision was created.',
+    );
+  }
+
+  const now = params.nowIso ?? new Date().toISOString();
+  const prevRevisions = params.state.revisions.filter((r) => r.sourceId === existingSource.id);
+  const nextRevNumber = prevRevisions.reduce((max, r) => Math.max(max, r.revisionNumber), 0) + 1;
+  const revisionId = createStableId('rev');
 
   const author =
-    params.author !== undefined
-      ? params.author?.trim() || null
-      : existingSource.author;
+    params.author !== undefined ? params.author?.trim() || null : existingSource.author;
   const recordedDate =
     params.recordedDate !== undefined
       ? params.recordedDate?.trim() || null
@@ -230,7 +257,7 @@ export async function replaceSourceWithNewRevision(params: {
     content: validated.normalizedContent,
     contentHash,
     charCount: validated.charCount,
-    changeSummary: params.changeSummary?.trim() || `Replaced with revision #${nextRevNumber}`,
+    changeSummary: params.changeSummary?.trim() || null,
     createdAt: now,
   });
 
@@ -264,38 +291,21 @@ export async function replaceSourceWithNewRevision(params: {
     };
   });
 
-  const invalidatedSnapshotIds = params.state.snapshots
-    .filter((snap) =>
-      snap.sourceManifest.some(
-        (entry) => entry.sourceId === existingSource.id && entry.revisionId !== revisionId,
-      ),
-    )
-    .map((snap) => snap.id);
-
-  // Snapshots remain deep-frozen historical records; live staleness is evaluated via evaluateSnapshotFreshness
   const nextState: WorkspaceStateBundle = {
     workspace: { ...params.state.workspace, updatedAt: now },
-    sources: params.state.sources.map((s) =>
-      s.id === existingSource.id ? updatedSource : s,
-    ),
+    sources: params.state.sources.map((s) => (s.id === existingSource.id ? updatedSource : s)),
     revisions: [...params.state.revisions, newRevision],
     records: updatedRecords,
     snapshots: params.state.snapshots,
     cloudProposals: params.state.cloudProposals,
   };
 
-  return {
-    nextState,
-    newRevision,
-    invalidatedRecordIds,
-    invalidatedSnapshotIds,
-  };
+  return { nextState, newRevision, invalidatedRecordIds };
 }
 
 /**
- * Deletes a source logically while preserving immutable revision history for auditability,
- * and conservatively marks dependent records as needs_review (staleReason: 'source_deleted').
- * Historical snapshots remain immutable; evaluateSnapshotFreshness reports their stale state.
+ * Deletes a source logically. Its revisions stay stored so history remains inspectable, and
+ * every live item that cites it moves to `needs_review` with reason `source_deleted`.
  */
 export function deleteSourceConservatively(params: {
   state: WorkspaceStateBundle;
@@ -345,6 +355,7 @@ export function createManualRecord(params: {
   quotation: string;
   taskStatus?: TaskCompletionState;
   acceptImmediatelyByActor?: string | null;
+  origin?: Exclude<RecordOrigin, 'on_device_ai'>;
   nowIso?: string;
 }): EvidenceRecord {
   assertActiveCurrentSourceRevision(params.source, params.revision, params.workspaceId);
@@ -352,14 +363,18 @@ export function createManualRecord(params: {
   const now = params.nowIso ?? new Date().toISOString();
   const cleanStatement = params.statement.trim();
   if (!cleanStatement) {
-    throw new Error('Record statement cannot be empty.');
+    throw new Error('Write a short statement for this item.');
   }
-  const cleanQuote = params.quotation.trim();
-  const verification = verifyQuotationAgainstSource(params.revision.content, cleanQuote);
+  const resolved = resolveQuotationAgainstSource(params.revision.content, params.quotation);
   const actor = params.acceptImmediatelyByActor?.trim() || null;
 
-  const initialTaskStatus: TaskCompletionState | null =
+  const requestedTaskStatus: TaskCompletionState | null =
     params.type === 'task' ? (params.taskStatus ?? 'open') : null;
+  // "Confirmed complete" always needs a named person behind it. Without one it stays reported.
+  const initialTaskStatus: TaskCompletionState | null =
+    requestedTaskStatus === 'user_confirmed_complete' && !actor
+      ? 'reported_complete'
+      : requestedTaskStatus;
 
   return {
     id: createStableId('rec'),
@@ -369,8 +384,8 @@ export function createManualRecord(params: {
     rationale: params.rationale?.trim() || null,
     sourceId: params.source.id,
     sourceRevisionId: params.revision.id,
-    quotation: cleanQuote,
-    quotationVerification: verification,
+    quotation: resolved.quotation,
+    quotationVerification: resolved.verification,
     lifecycleState: actor ? 'accepted' : 'proposed',
     priorLifecycleState: null,
     staleReason: null,
@@ -380,111 +395,108 @@ export function createManualRecord(params: {
     taskStatus: initialTaskStatus,
     taskConfirmation:
       params.type === 'task' && initialTaskStatus === 'user_confirmed_complete' && actor
-        ? { actorLabel: actor, confirmedAt: now, note: 'Confirmed during manual entry' }
+        ? { actorLabel: actor, confirmedAt: now, note: null }
         : null,
-    userConfirmation: actor
-      ? { actorLabel: actor, confirmedAt: now, action: 'accepted' }
-      : null,
-    origin: 'manual',
+    userConfirmation: actor ? { actorLabel: actor, confirmedAt: now, action: 'accepted' } : null,
+    origin: params.origin ?? 'manual',
     createdAt: now,
     updatedAt: now,
   };
 }
 
 /**
- * Confirms (accepts) an EvidenceRecord.
- * Enforces active supporting source + current revision eligibility so deleted-source or
- * outdated-revision items can NEVER return to 'accepted' unless explicitly rebound to an
- * active source's current revision with supporting text.
+ * Confirms a record as current, on behalf of a named person.
+ *
+ * The supporting source and revision are mandatory and must be active and current, so an item
+ * backed by a deleted source or an outdated revision can never return to `accepted` through
+ * this function. To keep such an item, the caller passes a different active source together
+ * with a quotation that really appears in it.
  */
+/** Applies a corrected type, keeping task-only fields consistent with it. */
+function applyRecordType(
+  record: EvidenceRecord,
+  nextType: EvidenceRecordType,
+): Pick<EvidenceRecord, 'type' | 'taskStatus' | 'taskConfirmation'> {
+  if (nextType === record.type) {
+    return {
+      type: record.type,
+      taskStatus: record.taskStatus,
+      taskConfirmation: record.taskConfirmation,
+    };
+  }
+  // Becoming a task starts as open; leaving task drops completion state entirely.
+  return nextType === 'task'
+    ? { type: 'task', taskStatus: 'open', taskConfirmation: null }
+    : { type: nextType, taskStatus: null, taskConfirmation: null };
+}
+
 export function acceptEvidenceRecord(params: {
   record: EvidenceRecord;
   actorLabel: string;
+  editedType?: EvidenceRecordType;
   editedStatement?: string;
   editedRationale?: string | null;
   editedQuotation?: string;
-  sourceForValidation?: Source;
-  revisionForValidation: SourceRevision;
+  source: Source | undefined | null;
+  revision: SourceRevision | undefined | null;
   nowIso?: string;
 }): EvidenceRecord {
-  if (params.record.staleReason === 'source_deleted' && !params.sourceForValidation) {
+  const { record } = params;
+  if (record.lifecycleState === 'superseded') {
     throw new EvidenceEligibilityError(
-      'Cannot confirm a record whose supporting source was deleted without attaching an active source.',
+      'A superseded item is history. Confirm its replacement instead, or add a new item.',
     );
   }
+  assertActiveCurrentSourceRevision(params.source, params.revision, record.workspaceId);
+  const source = params.source;
+  const revision = params.revision as SourceRevision;
 
-  const targetSource = params.sourceForValidation;
-  if (targetSource) {
-    assertActiveCurrentSourceRevision(
-      targetSource,
-      params.revisionForValidation,
-      params.record.workspaceId,
-    );
-  } else if (params.revisionForValidation.workspaceId !== params.record.workspaceId) {
-    throw new EvidenceEligibilityError(
-      'Supporting revision belongs to a different project.',
-    );
-  }
-
-  const nextSourceId = targetSource ? targetSource.id : params.record.sourceId;
-  if (params.revisionForValidation.sourceId !== nextSourceId) {
-    throw new EvidenceEligibilityError(
-      'Supporting revision does not match the selected source.',
-    );
-  }
-
-  const reboundToDifferentSource = nextSourceId !== params.record.sourceId;
-  if (reboundToDifferentSource) {
-    const reboundQuote = params.editedQuotation?.trim() ?? '';
-    if (!reboundQuote) {
-      throw new EvidenceEligibilityError(
-        'Provide a supporting quotation from the replacement active source before confirming.',
-      );
-    }
-  }
+  const reboundToDifferentSource = source.id !== record.sourceId;
+  const movedToNewRevision = !reboundToDifferentSource && revision.id !== record.sourceRevisionId;
 
   const now = params.nowIso ?? new Date().toISOString();
-  const actor = params.actorLabel.trim() || 'Project Owner';
+  const actor = params.actorLabel.trim() || 'Project owner';
   const nextStatement =
-    params.editedStatement !== undefined
-      ? params.editedStatement.trim()
-      : params.record.statement;
+    params.editedStatement !== undefined ? params.editedStatement.trim() : record.statement;
   if (!nextStatement) {
-    throw new Error('Confirmed statement cannot be empty.');
+    throw new Error('A confirmed item needs a statement.');
   }
   const nextRationale =
     params.editedRationale !== undefined
       ? params.editedRationale?.trim() || null
-      : params.record.rationale;
-  const nextQuotation =
-    params.editedQuotation !== undefined
-      ? params.editedQuotation.trim()
-      : params.record.quotation;
+      : record.rationale;
+  const requestedQuotation =
+    params.editedQuotation !== undefined ? params.editedQuotation.trim() : record.quotation;
 
-  const wasEdited =
-    nextStatement !== params.record.statement ||
-    nextRationale !== params.record.rationale ||
-    nextQuotation !== params.record.quotation;
-
-  const verification = verifyQuotationAgainstSource(
-    params.revisionForValidation.content,
-    nextQuotation,
-  );
-
-  if (reboundToDifferentSource && verification.status === 'unverified') {
+  if (reboundToDifferentSource && !requestedQuotation) {
     throw new EvidenceEligibilityError(
-      'Replacement quotation was not found in the selected active source. Select an exact passage from the active source or reject this item.',
+      'Add a supporting quotation from the replacement source before confirming.',
     );
   }
 
+  const resolved = resolveQuotationAgainstSource(revision.content, requestedQuotation);
+  if (reboundToDifferentSource && resolved.verification.status === 'unverified') {
+    throw new EvidenceEligibilityError(
+      'That quotation was not found in the selected source. Copy an exact passage from it, or reject this item.',
+    );
+  }
+
+  const typeFields = applyRecordType(record, params.editedType ?? record.type);
+  const wasEdited =
+    typeFields.type !== record.type ||
+    nextStatement !== record.statement ||
+    nextRationale !== record.rationale ||
+    resolved.quotation !== record.quotation;
+
   return {
-    ...params.record,
+    ...record,
+    ...typeFields,
     statement: nextStatement,
     rationale: nextRationale,
-    quotation: nextQuotation,
-    sourceId: nextSourceId,
-    sourceRevisionId: params.revisionForValidation.id,
-    quotationVerification: verification,
+    quotation: resolved.quotation,
+    sourceId: source.id,
+    sourceRevisionId: revision.id,
+    quotationVerification: resolved.verification,
     lifecycleState: 'accepted',
     priorLifecycleState: null,
     staleReason: null,
@@ -493,10 +505,10 @@ export function acceptEvidenceRecord(params: {
       confirmedAt: now,
       action: reboundToDifferentSource
         ? 'rebound_and_accepted'
-        : params.record.lifecycleState === 'needs_review' && !wasEdited
-          ? 'reaffirmed'
-          : wasEdited
-            ? 'edited_and_accepted'
+        : wasEdited
+          ? 'edited_and_accepted'
+          : movedToNewRevision || record.lifecycleState === 'needs_review'
+            ? 'reaffirmed'
             : 'accepted',
     },
     updatedAt: now,
@@ -504,98 +516,205 @@ export function acceptEvidenceRecord(params: {
 }
 
 /**
- * Updates statement/rationale/quotation on a non-confirmed record without confirming it,
- * or updates an existing record while preserving eligibility checks.
+ * Saves edits to a suggestion without confirming it.
+ *
+ * Only unconfirmed items with current evidence can be edited this way. A confirmed item must be
+ * saved through `acceptEvidenceRecord` so the new wording carries a fresh confirmation, and an
+ * item whose source changed must be reviewed against the current revision first.
  */
 export function editRecordWithoutConfirming(params: {
   record: EvidenceRecord;
+  type?: EvidenceRecordType;
   statement: string;
   rationale: string | null;
   quotation: string;
-  revision: SourceRevision;
+  source: Source | undefined | null;
+  revision: SourceRevision | undefined | null;
   nowIso?: string;
 }): EvidenceRecord {
+  const { record } = params;
+  if (record.lifecycleState === 'accepted') {
+    throw new EvidenceEligibilityError(
+      'This item is confirmed. Save the change with confirmation so the new wording is explicitly approved.',
+    );
+  }
+  if (record.lifecycleState === 'superseded' || record.lifecycleState === 'needs_review') {
+    throw new EvidenceEligibilityError(
+      'This item cannot be saved as a draft. Review it against its current source first.',
+    );
+  }
+  assertActiveCurrentSourceRevision(params.source, params.revision, record.workspaceId);
+  const revision = params.revision as SourceRevision;
+  if (revision.id !== record.sourceRevisionId) {
+    throw new EvidenceEligibilityError(
+      'The supporting source changed. Review this item against the current revision instead.',
+    );
+  }
+
   const cleanStatement = params.statement.trim();
   if (!cleanStatement) {
-    throw new Error('Statement cannot be empty.');
+    throw new Error('Write a short statement for this item.');
   }
-  const cleanQuote = params.quotation.trim();
-  const verification = verifyQuotationAgainstSource(params.revision.content, cleanQuote);
+  const resolved = resolveQuotationAgainstSource(revision.content, params.quotation);
   const now = params.nowIso ?? new Date().toISOString();
   return {
-    ...params.record,
+    ...record,
+    ...applyRecordType(record, params.type ?? record.type),
     statement: cleanStatement,
     rationale: params.rationale?.trim() || null,
-    quotation: cleanQuote,
-    quotationVerification: verification,
-    updatedAt: now,
-  };
-}
-
-export function transitionRecordLifecycle(params: {
-  record: EvidenceRecord;
-  targetState: 'rejected' | 'unresolved' | 'proposed';
-  nowIso?: string;
-}): EvidenceRecord {
-  const now = params.nowIso ?? new Date().toISOString();
-  return {
-    ...params.record,
-    lifecycleState: params.targetState,
-    // Preserve staleReason if item stays unresolved with deleted/replaced source?
-    // If rejected, it enters history; if unresolved, clear needs_review lock while preserving history.
-    priorLifecycleState: null,
-    staleReason: params.targetState === 'rejected' ? params.record.staleReason : params.record.staleReason,
+    quotation: resolved.quotation,
+    quotationVerification: resolved.verification,
     updatedAt: now,
   };
 }
 
 /**
- * Explicitly supersedes a prior record with a newly confirmed replacement record.
- * Never triggered automatically by timestamps; requires explicit user confirmation AND
- * enforces that the replacement record is backed by an active source's current revision.
+ * Moves a record to rejected, unresolved, or back to suggested.
+ *
+ * Rejecting is always allowed. Keeping an item alive as unresolved or suggested requires
+ * active, current evidence: an item whose source was deleted or replaced must be reviewed
+ * (or rebound to active evidence) rather than parked in a state that reaches the handoff.
+ */
+export function transitionRecordLifecycle(params: {
+  record: EvidenceRecord;
+  targetState: 'rejected' | 'unresolved' | 'proposed';
+  source?: Source | null;
+  revision?: SourceRevision | null;
+  nowIso?: string;
+}): EvidenceRecord {
+  const { record } = params;
+  const now = params.nowIso ?? new Date().toISOString();
+
+  if (record.lifecycleState === 'superseded') {
+    throw new EvidenceEligibilityError(
+      'A superseded item is history and cannot change state. Add a new item if the question is open again.',
+    );
+  }
+
+  if (params.targetState === 'rejected') {
+    return {
+      ...record,
+      lifecycleState: 'rejected',
+      priorLifecycleState: null,
+      updatedAt: now,
+    };
+  }
+
+  if (!isActiveCurrent(params.source, params.revision, record.workspaceId)) {
+    throw new EvidenceEligibilityError(
+      'The supporting source for this item was deleted or changed. Attach a passage from an active source or reject the item.',
+    );
+  }
+  const revision = params.revision as SourceRevision;
+  if (revision.id !== record.sourceRevisionId || record.staleReason !== null) {
+    throw new EvidenceEligibilityError(
+      'The supporting source changed. Review this item against the current revision before keeping it.',
+    );
+  }
+
+  return {
+    ...record,
+    lifecycleState: params.targetState,
+    priorLifecycleState: null,
+    staleReason: null,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Brings a rejected item back for review. If its evidence is still active and current it
+ * returns to Suggested; otherwise it goes to Needs review, so stale evidence is never presented
+ * as an ordinary suggestion.
+ */
+export function restoreRejectedRecord(params: {
+  record: EvidenceRecord;
+  source: Source | undefined | null;
+  revision: SourceRevision | undefined | null;
+  nowIso?: string;
+}): EvidenceRecord {
+  const { record } = params;
+  if (record.lifecycleState !== 'rejected') {
+    throw new Error('Only a rejected item can be returned to review.');
+  }
+  const now = params.nowIso ?? new Date().toISOString();
+  const sourceGone = !params.source || params.source.status !== 'active';
+  const currentRevisionMatches =
+    !sourceGone &&
+    Boolean(params.revision) &&
+    params.source!.currentRevisionId === record.sourceRevisionId &&
+    params.revision!.id === record.sourceRevisionId;
+
+  if (currentRevisionMatches) {
+    return {
+      ...record,
+      lifecycleState: 'proposed',
+      priorLifecycleState: null,
+      staleReason: null,
+      updatedAt: now,
+    };
+  }
+  return {
+    ...record,
+    lifecycleState: 'needs_review',
+    priorLifecycleState: 'proposed',
+    staleReason: sourceGone ? 'source_deleted' : 'source_replaced',
+    updatedAt: now,
+  };
+}
+
+/**
+ * Explicitly replaces one item with another. This is the only way an item becomes superseded.
+ * It is never triggered by timestamps: the caller names both records, and the replacement must
+ * be backed by an active source at its current revision.
  */
 export function supersedePriorRecord(params: {
   records: readonly EvidenceRecord[];
   priorRecordId: string;
   replacementRecordId: string;
   actorLabel: string;
-  sources?: readonly Source[];
-  revisions?: readonly SourceRevision[];
+  sources: readonly Source[];
+  revisions: readonly SourceRevision[];
   nowIso?: string;
 }): EvidenceRecord[] {
   if (params.priorRecordId === params.replacementRecordId) {
-    throw new Error('A record cannot supersede itself.');
+    throw new Error('An item cannot replace itself.');
   }
   const prior = params.records.find((r) => r.id === params.priorRecordId);
   const replacement = params.records.find((r) => r.id === params.replacementRecordId);
   if (!prior || !replacement) {
-    throw new Error('Both prior and replacement records must exist to supersede.');
+    throw new Error('Both items must exist to record a replacement.');
   }
   if (prior.workspaceId !== replacement.workspaceId) {
+    throw new EvidenceEligibilityError('Items from different projects cannot replace each other.');
+  }
+  if (prior.lifecycleState === 'superseded') {
+    throw new EvidenceEligibilityError('That item was already superseded.');
+  }
+  if (replacement.lifecycleState === 'superseded' || replacement.lifecycleState === 'rejected') {
     throw new EvidenceEligibilityError(
-      'Cannot supersede across different projects.',
+      'A rejected or superseded item cannot become the current decision. Return it to Suggested first.',
     );
   }
-  if (replacement.staleReason === 'source_deleted' || replacement.staleReason === 'source_replaced') {
+  if (replacement.staleReason !== null || replacement.lifecycleState === 'needs_review') {
     throw new EvidenceEligibilityError(
-      'Replacement item has outdated or deleted source evidence. Review and confirm its current source evidence before superseding another item.',
+      'The replacement item has outdated or deleted source evidence. Review it against its current source before it replaces another item.',
     );
   }
-  if (params.sources && params.revisions) {
-    const replSource = params.sources.find((s) => s.id === replacement.sourceId);
-    const replRev = params.revisions.find((r) => r.id === replacement.sourceRevisionId);
-    assertActiveCurrentSourceRevision(replSource, replRev, replacement.workspaceId);
-  }
+  const replSource = params.sources.find((s) => s.id === replacement.sourceId);
+  const replRev = params.revisions.find((r) => r.id === replacement.sourceRevisionId);
+  assertActiveCurrentSourceRevision(replSource, replRev, replacement.workspaceId);
 
   const now = params.nowIso ?? new Date().toISOString();
-  const actor = params.actorLabel.trim() || 'Project Owner';
+  const actor = params.actorLabel.trim() || 'Project owner';
 
   return params.records.map((rec) => {
     if (rec.id === prior.id) {
       return {
         ...rec,
         lifecycleState: 'superseded',
+        priorLifecycleState: null,
         supersededById: replacement.id,
+        conflictWithIds: rec.conflictWithIds.filter((id) => id !== replacement.id),
         updatedAt: now,
       };
     }
@@ -606,6 +725,7 @@ export function supersedePriorRecord(params: {
         priorLifecycleState: null,
         staleReason: null,
         supersedesId: prior.id,
+        conflictWithIds: rec.conflictWithIds.filter((id) => id !== prior.id),
         userConfirmation: {
           actorLabel: actor,
           confirmedAt: now,
@@ -618,6 +738,7 @@ export function supersedePriorRecord(params: {
   });
 }
 
+/** Marks two records as related for comparison. Linking decides nothing by itself. */
 export function linkSuggestedConflict(params: {
   records: readonly EvidenceRecord[];
   recordAId: string;
@@ -637,8 +758,33 @@ export function linkSuggestedConflict(params: {
   });
 }
 
+/** Removes a comparison link once the user has resolved it. */
+export function unlinkSuggestedConflict(params: {
+  records: readonly EvidenceRecord[];
+  recordAId: string;
+  recordBId: string;
+}): EvidenceRecord[] {
+  return params.records.map((rec) => {
+    if (rec.id === params.recordAId && rec.conflictWithIds.includes(params.recordBId)) {
+      return {
+        ...rec,
+        conflictWithIds: rec.conflictWithIds.filter((id) => id !== params.recordBId),
+      };
+    }
+    if (rec.id === params.recordBId && rec.conflictWithIds.includes(params.recordAId)) {
+      return {
+        ...rec,
+        conflictWithIds: rec.conflictWithIds.filter((id) => id !== params.recordAId),
+      };
+    }
+    return rec;
+  });
+}
+
 /**
- * Updates a task's completion status strictly through explicit human user action.
+ * Sets a task's completion state through an explicit human action. This is the only function
+ * that can produce `user_confirmed_complete`, and it records who said so and when. The receipt
+ * is a note of a person's statement, not proof that the application ran or verified anything.
  */
 export function setTaskCompletionByUser(params: {
   record: EvidenceRecord;
@@ -648,10 +794,10 @@ export function setTaskCompletionByUser(params: {
   nowIso?: string;
 }): EvidenceRecord {
   if (params.record.type !== 'task') {
-    throw new Error('Only task records have a task completion state.');
+    throw new Error('Only tasks have a completion state.');
   }
   const now = params.nowIso ?? new Date().toISOString();
-  const actor = params.actorLabel.trim() || 'Project Owner';
+  const actor = params.actorLabel.trim() || 'Project owner';
 
   return {
     ...params.record,
@@ -667,3 +813,6 @@ export function setTaskCompletionByUser(params: {
     updatedAt: now,
   };
 }
+
+/** Re-export for callers that only need to check a quotation. */
+export { verifyQuotationAgainstSource };

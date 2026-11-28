@@ -20,6 +20,8 @@ export type TaskCompletionState =
 
 export type QuotationMatchStatus = 'exact_unique' | 'exact_ambiguous' | 'unverified';
 
+export type RecordOrigin = 'on_device_ai' | 'manual' | 'sample';
+
 export interface QuotationVerification {
   readonly status: QuotationMatchStatus;
   readonly matchCount: number;
@@ -106,7 +108,12 @@ export interface EvidenceRecord {
   readonly taskStatus: TaskCompletionState | null;
   readonly taskConfirmation: TaskUserConfirmationReceipt | null;
   readonly userConfirmation: UserConfirmationReceipt | null;
-  readonly origin: 'on_device_ai' | 'manual';
+  /**
+   * Where the record came from. 'on_device_ai' is reserved for output of a real on-device
+   * extraction run. Pre-written demonstration items use 'sample' so nothing canned is ever
+   * presented as model output.
+   */
+  readonly origin: RecordOrigin;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -155,6 +162,33 @@ export interface ApprovedRecordBasisEntry {
 }
 
 /**
+ * Material ledger state of one record at the moment cloud content was approved.
+ * This is the LIVE ledger value, independent of any redaction applied to the outgoing text.
+ */
+export interface LedgerRecordFingerprint {
+  readonly recordId: string;
+  readonly type: EvidenceRecordType;
+  readonly statement: string;
+  readonly rationale: string | null;
+  readonly quotation: string;
+  readonly sourceId: string;
+  readonly sourceRevisionId: string;
+  readonly sourceRevisionHash: string;
+  readonly taskStatus: TaskCompletionState | null;
+  readonly supersedesId: string | null;
+}
+
+/**
+ * Versioned, deterministic description of the ledger inputs an approval was based on.
+ * Kept locally for freshness checks. It is never transmitted to a model.
+ */
+export interface ApprovalLedgerBasis {
+  readonly basisVersion: 1;
+  readonly workspaceGoal: string;
+  readonly records: readonly LedgerRecordFingerprint[];
+}
+
+/**
  * Immutable packet bound to explicit user approval.
  * Cloud synthesis functions ONLY accept this type and never access Source or SourceRevision storage.
  */
@@ -168,6 +202,8 @@ export interface ApprovalPacket {
   readonly items: readonly OutgoingPacketItem[];
   readonly allowedRecordIds: readonly string[];
   readonly sourceRevisionRefs: readonly SourceRevisionDependencyRef[];
+  /** Live ledger state behind the approved items. Local only, never transmitted. */
+  readonly ledgerBasis: ApprovalLedgerBasis;
   readonly renderedPrompt: string;
   readonly packetHash: string;
   readonly approvedBy: string;
@@ -185,14 +221,22 @@ export interface CloudContinuationProposal {
   readonly workspaceId: string;
   readonly approvalPacketId: string;
   readonly approvalPacketHash: string;
+  /** Goal text exactly as it was transmitted (the user may have edited it for sending). */
   readonly goalAtApproval: string;
   readonly includedRecordIds: readonly string[];
+  /** Item text exactly as it was transmitted (the user may have redacted it for sending). */
   readonly approvedRecordBasis: readonly ApprovedRecordBasisEntry[];
   readonly sourceRevisionRefs: readonly SourceRevisionDependencyRef[];
+  /**
+   * Live ledger state the approval was based on. Freshness is judged against this, so redacting
+   * the outgoing text does not make a suggestion stale, while a later ledger edit does.
+   * Optional only so suggestions stored by earlier builds still load.
+   */
+  readonly ledgerBasis?: ApprovalLedgerBasis;
   readonly observedInferenceSource: 'ON_DEVICE' | 'IN_CLOUD' | 'UNKNOWN';
   readonly modelName: string;
   readonly createdAt: string;
-  /** Creation-time freshness; live freshness against workspace mutations is evaluated via evaluateProposalFreshness. */
+  /** Freshness at creation. Live freshness is always re-evaluated with evaluateProposalFreshness. */
   readonly freshness: 'current' | 'needs_review';
   readonly staleReason: string | null;
   readonly summary: string;
@@ -262,7 +306,8 @@ export interface SnapshotMaterialBasis {
 
 export interface HandoffSnapshot {
   readonly id: string;
-  readonly schemaVersion: 1 | 2;
+  /** 3 = current format (hash covers the full saved content). 1 and 2 are read-only legacy. */
+  readonly schemaVersion: 1 | 2 | 3;
   readonly workspaceId: string;
   readonly workspaceName: string;
   readonly isSampleWorkspace: boolean;

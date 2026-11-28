@@ -1,31 +1,16 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+// Fonts are bundled with the app so it never fetches a font from another host and looks the
+// same offline. IBM Plex is licensed under the SIL Open Font License 1.1 (see NOTICE).
+import '@fontsource/ibm-plex-sans/latin-400.css';
+import '@fontsource/ibm-plex-sans/latin-500.css';
+import '@fontsource/ibm-plex-sans/latin-600.css';
+import '@fontsource/ibm-plex-mono/latin-400.css';
 import { App } from './App';
+import { registerAppShellServiceWorker } from './pwa/registerServiceWorker';
 import './styles.css';
 
-// Register application-shell Service Worker immediately in production builds
-// so built JS/CSS/HTML assets are precached on the very first visit.
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  navigator.serviceWorker
-    .register('/sw.js')
-    .then((reg) => {
-      if (reg.waiting) {
-        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-      }
-      reg.addEventListener('updatefound', () => {
-        const installing = reg.installing;
-        if (!installing) return;
-        installing.addEventListener('statechange', () => {
-          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-            installing.postMessage({ type: 'SKIP_WAITING' });
-          }
-        });
-      });
-    })
-    .catch(() => {
-      // Non-fatal: workspace remains usable if Service Worker registration is restricted
-    });
-}
+registerAppShellServiceWorker();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

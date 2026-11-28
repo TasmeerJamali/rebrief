@@ -1,15 +1,19 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Copy, ExternalLink, Sparkles } from 'lucide-react';
+import { formatDateTime } from '../primitives/format';
+import { Copy } from 'lucide-react';
 import {
+  collectHandoffContent,
   compareManifestJsonWithWorkspace,
   evaluateProposalFreshness,
   evaluateSnapshotFreshness,
   formatHandoffManifestJson,
   formatHandoffMarkdown,
+  STATIC_COPY_NOTICE,
+  STATUS_LABEL_CURRENT,
+  STATUS_LABEL_STALE,
   type FreshnessEvaluation,
   type ManifestComparisonReport,
 } from '../../domain/handoff';
-import { isRecordBackingEligible } from '../../domain/freshness';
 import type {
   CloudContinuationProposal,
   EvidenceRecord,
@@ -20,24 +24,23 @@ import type {
   Workspace,
 } from '../../domain/types';
 import { DropdownMenu } from '../primitives/DropdownMenu';
-import { TaskCompletionPill } from '../primitives/StatusBadges';
+import { TaskStatus } from '../primitives/StatusBadges';
 
 interface HandoffScreenProps {
   readonly workspace: Workspace;
   readonly sources: readonly Source[];
-  readonly sourcesById: ReadonlyMap<string, Source>;
   readonly revisions: readonly SourceRevision[];
   readonly revisionsById: ReadonlyMap<string, SourceRevision>;
   readonly records: readonly EvidenceRecord[];
   readonly snapshots: readonly HandoffSnapshot[];
   readonly selectedSnapshotId: string | null;
-  readonly latestCloudProposal: CloudContinuationProposal | null;
+  readonly cloudProposals: readonly CloudContinuationProposal[];
   readonly onSelectSnapshot: (snapshotId: string) => void;
   readonly onUpdateGoal: (nextGoal: string) => Promise<void>;
-  readonly onCreateSnapshot: (includeCloudProposal?: boolean) => Promise<HandoffSnapshot>;
+  readonly onCreateSnapshot: () => Promise<HandoffSnapshot>;
   readonly onOpenCloudApproval: () => void;
   readonly onGoToReview: () => void;
-  readonly onInspectRecordEvidence: (recordId: string) => void;
+  readonly onInspectRecord: (recordId: string) => void;
   readonly onOpenSource: (sourceId: string) => void;
 }
 
@@ -50,230 +53,360 @@ export function triggerBrowserDownload(filename: string, content: string, mimeTy
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+
+function shorten(text: string, max = 60): string {
+  const clean = text.trim();
+  return clean.length <= max ? clean : `${clean.slice(0, max - 3)}...`;
 }
 
 export const HandoffScreen: React.FC<HandoffScreenProps> = ({
   workspace,
   sources,
-  sourcesById,
   revisions,
   revisionsById,
   records,
   snapshots,
   selectedSnapshotId,
-  latestCloudProposal,
+  cloudProposals,
   onSelectSnapshot,
   onUpdateGoal,
   onCreateSnapshot,
   onOpenCloudApproval,
   onGoToReview,
-  onInspectRecordEvidence,
+  onInspectRecord,
   onOpenSource,
 }) => {
   const [viewFormat, setViewFormat] = useState<'document' | 'markdown'>('document');
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(workspace.goal);
-  const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [manifestDiff, setManifestDiff] = useState<ManifestComparisonReport | null>(null);
   const [manifestDiffError, setManifestDiffError] = useState<string | null>(null);
-
   const compareInputRef = useRef<HTMLInputElement | null>(null);
+  const busyRef = useRef(false);
 
-  const activeSnapshot: HandoffSnapshot | null = useMemo(() => {
-    if (snapshots.length === 0) return null;
-    if (selectedSnapshotId) {
-      return snapshots.find((s) => s.id === selectedSnapshotId) ?? snapshots[0] ?? null;
+  const activeSnapshot: HandoffSnapshot | null = useMemo(
+    () => snapshots.find((s) => s.id === selectedSnapshotId) ?? snapshots[0] ?? null,
+    [selectedSnapshotId, snapshots],
+  );
+
+  const evaluate = (snap: HandoffSnapshot): FreshnessEvaluation =>
+    evaluateSnapshotFreshness({ snapshot: snap, workspace, sources, revisions, records });
+
+  const snapshotEvaluation = useMemo(
+    () => (activeSnapshot ? evaluate(activeSnapshot) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeSnapshot, records, revisions, sources, workspace],
+  );
+
+  const liveContent = useMemo(
+    () => collectHandoffContent({ sources, revisions, records }),
+    [records, revisions, sources],
+  );
+
+  const latestProposal = cloudProposals[0] ?? null;
+  const embeddedProposal = activeSnapshot?.cloudProposal ?? null;
+  const separateProposal =
+    latestProposal && latestProposal.id !== embeddedProposal?.id ? latestProposal : null;
+
+  const proposalFreshness = (proposal: CloudContinuationProposal): FreshnessEvaluation =>
+    evaluateProposalFreshness({ proposal, workspace, sources, revisions, records });
+
+  const recordsById = useMemo(() => new Map(records.map((r) => [r.id, r])), [records]);
+
+  const run = async (fn: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    return snapshots[0] ?? null;
-  }, [selectedSnapshotId, snapshots]);
+  };
 
-  const snapshotEvaluation: FreshnessEvaluation | null = useMemo(() => {
-    if (!activeSnapshot) return null;
-    return evaluateSnapshotFreshness({
-      snapshot: activeSnapshot,
-      workspace,
-      sources,
-      revisions,
-      records,
+  /** Uses the handoff on screen, saving a first one if none exists yet. */
+  const resolveSnapshotForExport = async (): Promise<{
+    snap: HandoffSnapshot;
+    evaluation: FreshnessEvaluation;
+  }> => {
+    if (activeSnapshot && snapshotEvaluation) {
+      return { snap: activeSnapshot, evaluation: snapshotEvaluation };
+    }
+    const snap = await onCreateSnapshot();
+    return { snap, evaluation: evaluate(snap) };
+  };
+
+  const handleCopy = () =>
+    run(async () => {
+      const { snap, evaluation } = await resolveSnapshotForExport();
+      const md = formatHandoffMarkdown(snap, evaluation);
+      try {
+        await navigator.clipboard.writeText(md);
+        setCopyState('copied');
+      } catch {
+        setCopyState('failed');
+      }
+      window.setTimeout(() => setCopyState('idle'), 2500);
     });
-  }, [activeSnapshot, records, revisions, sources, workspace]);
 
-  const liveProposalEvaluation: FreshnessEvaluation | null = useMemo(() => {
-    const prop = activeSnapshot?.cloudProposal ?? latestCloudProposal;
-    if (!prop) return null;
-    return evaluateProposalFreshness({
-      proposal: prop,
-      workspace,
-      sources,
-      revisions,
-      records,
+  const handleDownload = (kind: 'md' | 'json') =>
+    run(async () => {
+      const { snap, evaluation } = await resolveSnapshotForExport();
+      if (kind === 'md') {
+        triggerBrowserDownload(
+          `rebrief-handoff-${snap.id}.md`,
+          formatHandoffMarkdown(snap, evaluation),
+          'text/markdown;charset=utf-8',
+        );
+      } else {
+        triggerBrowserDownload(
+          `rebrief-manifest-${snap.id}.json`,
+          formatHandoffManifestJson(snap, evaluation),
+          'application/json;charset=utf-8',
+        );
+      }
     });
-  }, [activeSnapshot?.cloudProposal, latestCloudProposal, records, revisions, sources, workspace]);
 
-  // Live preview fallback when user opens Handoff before clicking Create Handoff Snapshot
-  const livePreviewGroups = useMemo(() => {
-    const eligibleAccepted = records.filter(
-      (r) =>
-        r.lifecycleState === 'accepted' &&
-        isRecordBackingEligible(r, sourcesById, revisionsById),
-    );
-    const toPreviewEntry = (r: EvidenceRecord): HandoffRecordEntry => {
-      const src = sourcesById.get(r.sourceId);
-      const rev = revisionsById.get(r.sourceRevisionId);
-      return {
-        recordId: r.id,
-        type: r.type,
-        statement: r.statement,
-        rationale: r.rationale,
-        sourceId: r.sourceId,
-        sourceTitle: src?.title ?? 'Deleted source',
-        sourceRevisionId: r.sourceRevisionId,
-        sourceRevisionNumber: rev?.revisionNumber ?? 0,
-        sourceRevisionHash: rev?.contentHash ?? 'unknown',
-        quotation: r.quotation,
-        quotationStatus: r.quotationVerification.status,
-        supersedesId: r.supersedesId,
-        confirmedBy: r.userConfirmation?.actorLabel ?? null,
-        confirmedAt: r.userConfirmation?.confirmedAt ?? null,
-        taskStatus: r.taskStatus,
-        taskConfirmedBy: r.taskConfirmation?.actorLabel ?? null,
-        taskConfirmedAt: r.taskConfirmation?.confirmedAt ?? null,
+  const shown = activeSnapshot
+    ? {
+        goal: activeSnapshot.goal,
+        decisions: activeSnapshot.activeDecisions,
+        constraints: activeSnapshot.activeConstraints,
+        openTasks: activeSnapshot.openTasks,
+        doneTasks: activeSnapshot.confirmedCompleteTasks,
+        questions: activeSnapshot.unresolvedQuestions,
+        superseded: activeSnapshot.supersededRecords,
+      }
+    : {
+        goal: workspace.goal,
+        decisions: liveContent.activeDecisions,
+        constraints: liveContent.activeConstraints,
+        openTasks: liveContent.openTasks,
+        doneTasks: liveContent.confirmedCompleteTasks,
+        questions: liveContent.unresolvedQuestions,
+        superseded: liveContent.supersededRecords,
       };
-    };
 
-    return {
-      decisions: eligibleAccepted.filter((r) => r.type === 'decision').map(toPreviewEntry),
-      constraints: eligibleAccepted.filter((r) => r.type === 'constraint').map(toPreviewEntry),
-      openTasks: eligibleAccepted
-        .filter((r) => r.type === 'task' && r.taskStatus !== 'user_confirmed_complete')
-        .map(toPreviewEntry),
-      confirmedTasks: eligibleAccepted
-        .filter((r) => r.type === 'task' && r.taskStatus === 'user_confirmed_complete')
-        .map(toPreviewEntry),
-      questions: records
-        .filter(
-          (r) =>
-            r.lifecycleState === 'unresolved' ||
-            (r.type === 'question' &&
-              r.lifecycleState === 'accepted' &&
-              isRecordBackingEligible(r, sourcesById, revisionsById)),
-        )
-        .map(toPreviewEntry),
-      superseded: records.filter((r) => r.lifecycleState === 'superseded').map(toPreviewEntry),
-      needsReviewCount: records.filter((r) => r.lifecycleState === 'needs_review').length,
-    };
-  }, [records, revisionsById, sourcesById]);
+  const shownSources = activeSnapshot
+    ? activeSnapshot.sourceManifest.map((m) => ({
+        sourceId: m.sourceId,
+        title: m.title,
+        revisionNumber: m.revisionNumber,
+        recordedDate: m.recordedDate,
+        charCount: m.charCount,
+      }))
+    : sources
+        .filter((s) => s.status === 'active')
+        .map((s) => {
+          const rev = revisionsById.get(s.currentRevisionId);
+          return {
+            sourceId: s.id,
+            title: s.title,
+            revisionNumber: rev?.revisionNumber ?? 1,
+            recordedDate: s.recordedDate,
+            charCount: rev?.charCount ?? 0,
+          };
+        });
 
-  const handleCopyHandoff = async () => {
-    let snap = activeSnapshot;
-    let evalResult = snapshotEvaluation;
-    if (!snap) {
-      snap = await onCreateSnapshot(true);
-      evalResult = evaluateSnapshotFreshness({
-        snapshot: snap,
-        workspace,
-        sources,
-        revisions,
-        records,
-      });
-    }
-    const md = formatHandoffMarkdown(snap, evalResult ?? undefined);
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(md);
-    }
-    setCopiedFeedback(true);
-    window.setTimeout(() => setCopiedFeedback(false), 2000);
-  };
+  const markdownText = useMemo(
+    () => (activeSnapshot ? formatHandoffMarkdown(activeSnapshot, snapshotEvaluation ?? undefined) : ''),
+    [activeSnapshot, snapshotEvaluation],
+  );
 
-  const handleDownloadMarkdown = async () => {
-    let snap = activeSnapshot;
-    let evalResult = snapshotEvaluation;
-    if (!snap) {
-      snap = await onCreateSnapshot(true);
-      evalResult = evaluateSnapshotFreshness({
-        snapshot: snap,
-        workspace,
-        sources,
-        revisions,
-        records,
-      });
-    }
-    const md = formatHandoffMarkdown(snap, evalResult ?? undefined);
-    triggerBrowserDownload(`rebrief-handoff-${snap.id}.md`, md, 'text/markdown;charset=utf-8');
-  };
+  const isStale = snapshotEvaluation?.freshness === 'needs_review';
+  const nothingConfirmed =
+    shown.decisions.length + shown.constraints.length + shown.openTasks.length + shown.doneTasks.length + shown.questions.length === 0;
 
-  const handleDownloadJson = async () => {
-    let snap = activeSnapshot;
-    let evalResult = snapshotEvaluation;
-    if (!snap) {
-      snap = await onCreateSnapshot(true);
-      evalResult = evaluateSnapshotFreshness({
-        snapshot: snap,
-        workspace,
-        sources,
-        revisions,
-        records,
-      });
-    }
-    const json = formatHandoffManifestJson(snap, evalResult ?? undefined);
-    triggerBrowserDownload(`rebrief-manifest-${snap.id}.json`, json, 'application/json;charset=utf-8');
-  };
-
-  const renderDocumentEntry = (entry: HandoffRecordEntry) => (
-    <li key={entry.recordId} className="handoff-item">
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-        <span className="handoff-item-statement">{entry.statement}</span>
-        {entry.type === 'task' && entry.taskStatus && (
-          <TaskCompletionPill status={entry.taskStatus} />
-        )}
-      </div>
-      {entry.rationale && (
-        <div className="handoff-item-rationale">{entry.rationale}</div>
+  const renderEntry = (entry: HandoffRecordEntry, struck = false) => (
+    <li key={entry.recordId} className="doc-item">
+      <span className={`doc-item-statement ${struck ? 'doc-item-statement--struck' : ''}`}>
+        {entry.statement}
+      </span>
+      {entry.type === 'task' && entry.taskStatus && !struck && (
+        <TaskStatus status={entry.taskStatus} />
       )}
+      {entry.rationale && !struck && <span className="doc-item-why">Why: {entry.rationale}</span>}
+      {entry.quotation && !struck && <blockquote className="doc-quote">{entry.quotation}</blockquote>}
       <button
         type="button"
-        className="citation-link-btn"
-        onClick={() => onInspectRecordEvidence(entry.recordId)}
+        className="btn btn--link doc-ref"
+        onClick={() => onInspectRecord(entry.recordId)}
         data-testid={`handoff-citation-btn-${entry.recordId}`}
       >
-        <span>
-          {entry.sourceTitle} · Rev #{entry.sourceRevisionNumber}
-        </span>
-        <ExternalLink size={11} aria-hidden="true" />
+        Evidence: {entry.sourceTitle}, revision {entry.sourceRevisionNumber}
       </button>
     </li>
   );
 
-  const displayedDecisions = activeSnapshot?.activeDecisions ?? livePreviewGroups.decisions;
-  const displayedConstraints = activeSnapshot?.activeConstraints ?? livePreviewGroups.constraints;
-  const displayedOpenTasks = activeSnapshot?.openTasks ?? livePreviewGroups.openTasks;
-  const displayedConfirmedTasks =
-    activeSnapshot?.confirmedCompleteTasks ?? livePreviewGroups.confirmedTasks;
-  const displayedQuestions = activeSnapshot?.unresolvedQuestions ?? livePreviewGroups.questions;
-  const displayedSuperseded = activeSnapshot?.supersededRecords ?? livePreviewGroups.superseded;
-  const displayedProposal = activeSnapshot
-    ? activeSnapshot.cloudProposal
-    : latestCloudProposal && liveProposalEvaluation?.freshness === 'current'
-      ? latestCloudProposal
-      : latestCloudProposal;
+  const renderSection = (
+    title: string,
+    entries: readonly HandoffRecordEntry[],
+    emptyText: string,
+    testId?: string,
+  ) => (
+    <section className="doc-section" data-testid={testId}>
+      <div className="doc-section-head">
+        <h3 className="doc-section-title">{title}</h3>
+        <span className="doc-section-count">{entries.length}</span>
+      </div>
+      {entries.length > 0 ? (
+        <ul className="doc-items">{entries.map((e) => renderEntry(e))}</ul>
+      ) : (
+        <p className="doc-empty">{emptyText}</p>
+      )}
+    </section>
+  );
 
-  const markdownPreviewText = useMemo(() => {
-    if (!activeSnapshot) return '';
-    return formatHandoffMarkdown(activeSnapshot, snapshotEvaluation ?? undefined);
-  }, [activeSnapshot, snapshotEvaluation]);
+  const renderProposal = (proposal: CloudContinuationProposal, placement: 'embedded' | 'separate') => {
+    const fresh = proposalFreshness(proposal);
+    const stale = fresh.freshness === 'needs_review';
+    return (
+      <section
+        className="doc-suggestions"
+        data-testid="handoff-cloud-suggestions"
+        aria-label="Suggested next steps from the cloud model"
+      >
+        <div className="doc-suggestions-head">
+          <div>
+            <h3 className="doc-suggestions-title">Suggested next steps</h3>
+            <p className="field-hint">
+              Suggestions from a cloud model, based only on the content you approved for sending.
+              They are not confirmed decisions and they changed nothing in your review.
+            </p>
+          </div>
+          <span
+            className={`status ${stale ? 'status--review' : 'status--suggested'}`}
+            data-testid="cloud-proposal-freshness-pill"
+          >
+            {stale ? 'Out of date' : 'Suggestion'}
+          </span>
+        </div>
+
+        <p className="run-receipt" data-testid="cloud-proposal-receipt">
+          <span>
+            {proposal.observedInferenceSource === 'IN_CLOUD'
+              ? 'Processed in the cloud'
+              : `Reported source: ${proposal.observedInferenceSource}`}{' '}
+            by {proposal.modelName}
+          </span>
+          <span>{formatDateTime(proposal.createdAt)}</span>
+          <span>
+            {proposal.includedRecordIds.length} approved item
+            {proposal.includedRecordIds.length === 1 ? '' : 's'} sent
+          </span>
+          {proposal.rejectedReferenceCount > 0 && (
+            <span>
+              {proposal.rejectedReferenceCount} suggestion reference
+              {proposal.rejectedReferenceCount === 1 ? '' : 's'} dropped by validation
+            </span>
+          )}
+        </p>
+
+        {stale && (
+          <div className="callout callout--warning" style={{ marginTop: 10 }}>
+            <strong>The project changed after these suggestions were generated.</strong>
+            <ul>
+              {fresh.staleReasons.slice(0, 5).map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {placement === 'separate' && !stale && activeSnapshot && (
+          <div className="callout" style={{ marginTop: 10 }}>
+            <div className="callout-row">
+              <span>These suggestions are newer than the saved handoff above.</span>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => void run(async () => void (await onCreateSnapshot()))}
+              >
+                Save a new handoff that includes them
+              </button>
+            </div>
+          </div>
+        )}
+
+        <p className="doc-text">{proposal.summary}</p>
+
+        {proposal.recommendedNextActions.length > 0 && (
+          <ul className="doc-items" style={{ marginTop: 6 }}>
+            {proposal.recommendedNextActions.map((act, idx) => (
+              <li key={`act-${idx}`} className="doc-item">
+                <span className="doc-item-statement">{act.title}</span>
+                <span className="doc-item-why">{act.detail}</span>
+                {act.referencedRecordIds.map((refId) => {
+                  const ref = recordsById.get(refId);
+                  return (
+                    <button
+                      key={refId}
+                      type="button"
+                      className="btn btn--link doc-ref"
+                      onClick={() => onInspectRecord(refId)}
+                    >
+                      Based on: {ref ? shorten(ref.statement) : refId}
+                    </button>
+                  );
+                })}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {proposal.openRisksAndQuestions.length > 0 && (
+          <>
+            <p className="section-label" style={{ marginTop: 14 }}>
+              Risks and questions it raised
+            </p>
+            <ul className="doc-items">
+              {proposal.openRisksAndQuestions.map((q, idx) => (
+                <li key={`risk-${idx}`} className="doc-item">
+                  <span className="doc-item-statement">{q.title}</span>
+                  <span className="doc-item-why">{q.detail}</span>
+                  {q.referencedRecordIds.map((refId) => {
+                    const ref = recordsById.get(refId);
+                    return (
+                      <button
+                        key={refId}
+                        type="button"
+                        className="btn btn--link doc-ref"
+                        onClick={() => onInspectRecord(refId)}
+                      >
+                        Based on: {ref ? shorten(ref.statement) : refId}
+                      </button>
+                    );
+                  })}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+    );
+  };
 
   return (
-    <div className="handoff-stage" data-testid="handoff-screen">
-      <div className="handoff-container">
-        {/* Top Action & View Controls */}
+    <div className="handoff" data-testid="handoff-screen">
+      <div className="handoff-inner">
         <div className="handoff-toolbar">
-          <div className="segmented-tabs" role="tablist" aria-label="Handoff presentation format">
+          <div className="seg" role="tablist" aria-label="How to show the handoff">
             <button
               type="button"
               role="tab"
               aria-selected={viewFormat === 'document'}
-              className={`seg-tab ${viewFormat === 'document' ? 'seg-tab-active' : ''}`}
+              className="seg-item"
               onClick={() => setViewFormat('document')}
               data-testid="handoff-view-document-tab"
             >
@@ -283,546 +416,446 @@ export const HandoffScreen: React.FC<HandoffScreenProps> = ({
               type="button"
               role="tab"
               aria-selected={viewFormat === 'markdown'}
-              className={`seg-tab ${viewFormat === 'markdown' ? 'seg-tab-active' : ''}`}
+              className="seg-item"
               disabled={!activeSnapshot}
+              title={activeSnapshot ? undefined : 'Save the handoff first to see its Markdown.'}
               onClick={() => setViewFormat('markdown')}
               data-testid="handoff-view-markdown-tab"
             >
-              Raw Markdown
+              Markdown
             </button>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <div className="handoff-toolbar-actions">
             <button
               type="button"
-              className="btn btn-secondary"
+              className="btn"
               onClick={onOpenCloudApproval}
               data-testid="open-cloud-approval-gate-btn"
             >
-              <Sparkles size={14} aria-hidden="true" />
               Suggest next steps
             </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => void onCreateSnapshot(true)}
-              data-testid="create-handoff-snapshot-btn"
-            >
-              {activeSnapshot ? 'Save new snapshot' : 'Create handoff snapshot'}
-            </button>
-
             <DropdownMenu
-              triggerLabel="Download"
+              trigger="Download"
+              ariaLabel="Download the handoff"
               testId="handoff-download-menu-btn"
+              disabled={busy}
               items={[
                 {
                   id: 'md',
-                  label: 'Download Markdown (.md)',
-                  description: 'Readable handoff document with current status',
+                  label: 'Markdown (.md)',
+                  description: 'The readable handoff, ready to paste into another assistant.',
                   testId: 'download-markdown-btn',
-                  onSelect: () => {
-                    void handleDownloadMarkdown();
-                  },
+                  onSelect: () => void handleDownload('md'),
                 },
                 {
                   id: 'json',
-                  label: 'Download JSON manifest (.json)',
-                  description: 'Structured snapshot with source SHA-256 hashes',
+                  label: 'JSON manifest (.json)',
+                  description: 'Structured copy with item references and source hashes.',
                   testId: 'download-json-btn',
-                  onSelect: () => {
-                    void handleDownloadJson();
-                  },
+                  onSelect: () => void handleDownload('json'),
                 },
               ]}
             />
-
             <button
               type="button"
-              className="btn btn-primary"
-              onClick={() => void handleCopyHandoff()}
+              className="btn btn--primary"
+              disabled={busy}
+              onClick={() => void handleCopy()}
               data-testid="copy-handoff-btn"
             >
               <Copy size={14} aria-hidden="true" />
-              {copiedFeedback ? 'Copied handoff' : 'Copy handoff'}
+              {copyState === 'copied' ? 'Copied' : 'Copy handoff'}
             </button>
           </div>
         </div>
 
-        {/* Snapshot Freshness / Stale Explanation Callout */}
+        {copyState === 'failed' && (
+          <div className="callout callout--error" role="alert">
+            The browser did not allow copying to the clipboard. Use Download instead.
+          </div>
+        )}
+        {actionError && (
+          <div className="callout callout--error" role="alert" data-testid="handoff-error">
+            {actionError}
+          </div>
+        )}
+
+        {/* Status of what is on screen: draft, current, or stale with the reasons. */}
         {activeSnapshot && snapshotEvaluation ? (
-          snapshotEvaluation.freshness === 'current' ? (
-            <div
-              className="callout-box"
-              style={{
-                background: 'var(--bg-selected)',
-                borderColor: '#bfd3c7',
-                flexDirection: 'row',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-              }}
-              data-testid="active-snapshot-status"
-            >
+          <div
+            className={`handoff-status ${isStale ? 'handoff-status--stale' : 'handoff-status--current'}`}
+            data-testid="active-snapshot-status"
+            data-freshness={snapshotEvaluation.freshness}
+          >
+            <div className="callout-row">
               <span>
-                <strong>CURRENT SNAPSHOT</strong> · Created{' '}
-                {new Date(activeSnapshot.createdAt).toLocaleString()} · Matches current confirmed items, goal, and source revisions.
+                <strong>{isStale ? STATUS_LABEL_STALE : STATUS_LABEL_CURRENT}.</strong> Saved{' '}
+                {formatDateTime(activeSnapshot.createdAt)}.{' '}
+                {isStale
+                  ? 'The project changed after this handoff was saved.'
+                  : 'It matches your confirmed items, goal and sources.'}
               </span>
-              {snapshots.length > 1 && (
-                <select
-                  aria-label="Snapshot history"
-                  className="select-input"
-                  style={{ width: 'auto', minHeight: 30, padding: '3px 8px', fontSize: 12.5 }}
-                  value={activeSnapshot.id}
-                  onChange={(e) => onSelectSnapshot(e.target.value)}
-                  data-testid="snapshot-history-select"
-                >
-                  {snapshots.map((s, idx) => (
-                    <option key={s.id} value={s.id}>
-                      Snapshot #{snapshots.length - idx} ({new Date(s.createdAt).toLocaleTimeString()})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          ) : (
-            <div className="callout-box callout-warning" data-testid="active-snapshot-status">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                <strong>
-                  NEEDS REVIEW — STALE SNAPSHOT (Created {new Date(activeSnapshot.createdAt).toLocaleString()})
-                </strong>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  {snapshots.length > 1 && (
-                    <select
-                      aria-label="Snapshot history"
-                      className="select-input"
-                      style={{ width: 'auto', minHeight: 30, padding: '3px 8px', fontSize: 12.5 }}
-                      value={activeSnapshot.id}
-                      onChange={(e) => onSelectSnapshot(e.target.value)}
-                      data-testid="snapshot-history-select"
-                    >
-                      {snapshots.map((s, idx) => (
-                        <option key={s.id} value={s.id}>
-                          Snapshot #{snapshots.length - idx} ({new Date(s.createdAt).toLocaleTimeString()})
-                        </option>
-                      ))}
-                    </select>
-                  )}
+              <div className="inline-actions">
+                {snapshots.length > 1 && (
+                  <select
+                    aria-label="Saved handoffs"
+                    className="select"
+                    style={{ width: 'auto' }}
+                    value={activeSnapshot.id}
+                    onChange={(e) => onSelectSnapshot(e.target.value)}
+                    data-testid="snapshot-history-select"
+                  >
+                    {snapshots.map((s, idx) => (
+                      <option key={s.id} value={s.id}>
+                        Handoff {snapshots.length - idx}
+                        {idx === 0 ? ' (latest)' : ''}, {formatDateTime(s.createdAt)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {isStale && liveContent.needsReviewCount > 0 && (
                   <button
                     type="button"
-                    className="btn btn-secondary"
-                    style={{ minHeight: 30, padding: '4px 10px', fontSize: 12.5 }}
+                    className="btn"
                     onClick={onGoToReview}
                     data-testid="stale-route-to-review-btn"
                   >
+                    Review {liveContent.needsReviewCount} changed item
+                    {liveContent.needsReviewCount === 1 ? '' : 's'}
+                  </button>
+                )}
+                {isStale && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => void run(async () => void (await onCreateSnapshot()))}
+                    data-testid="create-handoff-snapshot-btn"
+                  >
+                    Save a new handoff
+                  </button>
+                )}
+              </div>
+            </div>
+            {isStale && (
+              <>
+                <span>What changed since it was saved:</span>
+                <ul data-testid="stale-reasons-list">
+                  {snapshotEvaluation.staleReasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+                <span>
+                  The saved content below is kept as it was. If you copy or download it, this stale
+                  notice goes with it.
+                </span>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="handoff-status" data-testid="unsaved-handoff-preview-banner">
+            <div className="callout-row">
+              <span>
+                <strong>Draft.</strong> This is built from what you have confirmed so far. Saving
+                fixes it as a handoff you can copy or download.
+                {liveContent.needsReviewCount > 0
+                  ? ` ${liveContent.needsReviewCount} item${liveContent.needsReviewCount === 1 ? ' is' : 's are'} still waiting for change review and ${liveContent.needsReviewCount === 1 ? 'is' : 'are'} left out.`
+                  : ''}
+              </span>
+              <div className="inline-actions">
+                {liveContent.needsReviewCount > 0 && (
+                  <button type="button" className="btn" onClick={onGoToReview}>
                     Review changed items
                   </button>
-                </div>
-              </div>
-              <div style={{ fontSize: 13 }}>
-                Material changes since this snapshot was saved (if you copy or download this historical snapshot, its stale status travels with it):
-              </div>
-              <ul style={{ margin: '0 0 0 18px', padding: 0, fontSize: 13 }}>
-                {snapshotEvaluation.staleReasons.map((reason, idx) => (
-                  <li key={idx}>{reason}</li>
-                ))}
-              </ul>
-            </div>
-          )
-        ) : (
-          <div className="callout-box" data-testid="unsaved-handoff-preview-banner">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span>
-                <strong>Live handoff preview</strong> · Click <strong>Create handoff snapshot</strong> (or <strong>Copy handoff</strong>) to save an immutable snapshot with source hashes.
-              </span>
-              {livePreviewGroups.needsReviewCount > 0 && (
+                )}
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  style={{ minHeight: 30, padding: '4px 10px', fontSize: 12.5 }}
-                  onClick={onGoToReview}
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => void run(async () => void (await onCreateSnapshot()))}
+                  data-testid="create-handoff-snapshot-btn"
                 >
-                  {livePreviewGroups.needsReviewCount} item{livePreviewGroups.needsReviewCount === 1 ? '' : 's'} need review
+                  Save handoff
                 </button>
-              )}
+              </div>
             </div>
           </div>
         )}
 
-        {/* Main Typeset Document Surface */}
         {viewFormat === 'markdown' && activeSnapshot ? (
-          <div className="handoff-paper">
-            <pre className="raw-markdown-pre" data-testid="snapshot-markdown-preview">
-              {markdownPreviewText}
-            </pre>
-          </div>
+          <pre className="md-pre" data-testid="snapshot-markdown-preview">
+            {markdownText}
+          </pre>
         ) : (
-          <article className="handoff-paper" data-testid="handoff-rendered-document">
-            <header className="handoff-doc-header">
-              <h2 className="handoff-doc-title">{workspace.name} — Session Handoff</h2>
-              <div className="handoff-doc-meta">
-                <span>
-                  {activeSnapshot
-                    ? `Snapshot ${activeSnapshot.id} · ${new Date(activeSnapshot.createdAt).toLocaleString()}`
-                    : 'Unsaved live preview'}
-                </span>
-                <span>·</span>
-                <span>
-                  Copies pasted into external assistants are static and do not update automatically.
-                </span>
-              </div>
+          <article className="doc" data-testid="handoff-rendered-document">
+            <header>
+              <h2 className="doc-title">Handoff: {workspace.name}</h2>
+              <p className="doc-meta">
+                {activeSnapshot
+                  ? `Saved ${formatDateTime(activeSnapshot.createdAt)}`
+                  : 'Draft, not saved yet'}
+                {workspace.isSampleWorkspace ? '. Synthetic sample project, fictional content.' : '.'}
+              </p>
             </header>
 
-            {/* Project Goal */}
-            <section className="handoff-section">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h3>Project Goal</h3>
+            <section className="doc-section">
+              <div className="doc-section-head">
+                <h3 className="doc-section-title">Goal</h3>
                 {!editingGoal && (
                   <button
                     type="button"
-                    className="btn btn-ghost"
-                    style={{ minHeight: 28, padding: '2px 8px', fontSize: 12.5 }}
+                    className="btn btn--link"
                     onClick={() => {
                       setGoalDraft(workspace.goal);
                       setEditingGoal(true);
                     }}
                     data-testid="edit-goal-btn"
                   >
-                    Edit goal
+                    {workspace.goal ? 'Edit goal' : 'Add a goal'}
                   </button>
                 )}
               </div>
-
               {editingGoal ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="form-stack" style={{ marginTop: 10 }}>
+                  <label className="sr-only" htmlFor="handoff-goal-input">
+                    Project goal
+                  </label>
                   <textarea
-                    className="textarea-input"
-                    style={{ minHeight: 72 }}
+                    id="handoff-goal-input"
+                    className="textarea"
                     value={goalDraft}
+                    placeholder="What should the next session achieve?"
                     onChange={(e) => setGoalDraft(e.target.value)}
                     data-testid="handoff-goal-input"
                   />
-                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => setEditingGoal(false)}
-                    >
+                  <div className="form-actions">
+                    <button type="button" className="btn btn--quiet" onClick={() => setEditingGoal(false)}>
                       Cancel
                     </button>
                     <button
                       type="button"
-                      className="btn btn-primary"
-                      onClick={() => {
-                        void onUpdateGoal(goalDraft).then(() => setEditingGoal(false));
-                      }}
+                      className="btn btn--primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await onUpdateGoal(goalDraft);
+                          setEditingGoal(false);
+                        })
+                      }
                       data-testid="save-goal-btn"
                     >
                       Save goal
                     </button>
                   </div>
                 </div>
-              ) : (
-                <p style={{ margin: 0, fontSize: 15, color: workspace.goal ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
-                  {(activeSnapshot ? activeSnapshot.goal : workspace.goal) ||
-                    'No project goal recorded yet.'}
+              ) : shown.goal ? (
+                <p className="doc-text" data-testid="handoff-goal-text">
+                  {shown.goal}
                 </p>
+              ) : (
+                <p className="doc-empty">No goal recorded.</p>
               )}
             </section>
 
-            {/* Approved Decisions */}
-            <section className="handoff-section">
-              <h3>Confirmed Decisions ({displayedDecisions.length})</h3>
-              {displayedDecisions.length > 0 ? (
-                <ul className="handoff-item-list">
-                  {displayedDecisions.map(renderDocumentEntry)}
-                </ul>
-              ) : (
-                <p className="field-hint" style={{ margin: 0 }}>
-                  No confirmed decisions recorded.
-                </p>
-              )}
-            </section>
-
-            {/* Constraints */}
-            <section className="handoff-section">
-              <h3>Confirmed Constraints ({displayedConstraints.length})</h3>
-              {displayedConstraints.length > 0 ? (
-                <ul className="handoff-item-list">
-                  {displayedConstraints.map(renderDocumentEntry)}
-                </ul>
-              ) : (
-                <p className="field-hint" style={{ margin: 0 }}>
-                  No confirmed constraints recorded.
-                </p>
-              )}
-            </section>
-
-            {/* Open Work */}
-            <section className="handoff-section">
-              <h3>Open Work ({displayedOpenTasks.length})</h3>
-              {displayedOpenTasks.length > 0 ? (
-                <ul className="handoff-item-list">
-                  {displayedOpenTasks.map(renderDocumentEntry)}
-                </ul>
-              ) : (
-                <p className="field-hint" style={{ margin: 0 }}>
-                  No open tasks recorded.
-                </p>
-              )}
-            </section>
-
-            {displayedConfirmedTasks.length > 0 && (
-              <section className="handoff-section">
-                <h3>Confirmed Complete Tasks ({displayedConfirmedTasks.length})</h3>
-                <ul className="handoff-item-list">
-                  {displayedConfirmedTasks.map(renderDocumentEntry)}
-                </ul>
-              </section>
-            )}
-
-            {/* Unresolved Questions */}
-            <section className="handoff-section">
-              <h3>Unresolved Questions ({displayedQuestions.length})</h3>
-              {displayedQuestions.length > 0 ? (
-                <ul className="handoff-item-list">
-                  {displayedQuestions.map(renderDocumentEntry)}
-                </ul>
-              ) : (
-                <p className="field-hint" style={{ margin: 0 }}>
-                  No unresolved questions.
-                </p>
-              )}
-            </section>
-
-            {/* Cloud-Generated Suggestions (Visually Distinct & Clearly Labeled) */}
-            {displayedProposal && (
-              <section
-                className="cloud-suggestions-box"
-                data-testid="handoff-cloud-suggestions"
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                  <div>
-                    <strong style={{ fontSize: 14 }}>
-                      Suggested next steps (Cloud suggestions — not confirmed decisions)
-                    </strong>
-                    <div className="field-hint">
-                      Generated via Firebase AI Logic ({displayedProposal.modelName}) from approved excerpts only.
-                    </div>
-                  </div>
-                  <span
-                    className={`status-pill ${
-                      liveProposalEvaluation?.freshness === 'needs_review'
-                        ? 'pill-warning'
-                        : 'pill-suggested'
-                    }`}
-                    data-testid="cloud-proposal-freshness-pill"
-                  >
-                    {liveProposalEvaluation?.freshness === 'needs_review'
-                      ? 'Needs review (project changed)'
-                      : 'Suggestion'}
+            {nothingConfirmed && (
+              <div className="callout" style={{ marginTop: 24 }}>
+                <div className="callout-row">
+                  <span>
+                    Nothing is confirmed yet, so this handoff is empty. Confirm items in Review and
+                    they appear here.
                   </span>
+                  <button type="button" className="btn" onClick={onGoToReview}>
+                    Go to Review
+                  </button>
                 </div>
+              </div>
+            )}
 
-                {liveProposalEvaluation?.freshness === 'needs_review' && (
-                  <div className="callout-box callout-warning">
-                    <span>
-                      Project inputs changed since this cloud suggestion was generated:{' '}
-                      {liveProposalEvaluation.staleReasons.join(' ')}
-                    </span>
-                  </div>
-                )}
+            {renderSection('Confirmed decisions', shown.decisions, 'None confirmed.', 'handoff-decisions')}
+            {renderSection('Constraints', shown.constraints, 'None confirmed.', 'handoff-constraints')}
+            {renderSection('Open work', shown.openTasks, 'No open tasks recorded.', 'handoff-open-work')}
+            {shown.doneTasks.length > 0 &&
+              renderSection(
+                'Completed work (confirmed by a person, not tested by this app)',
+                shown.doneTasks,
+                '',
+                'handoff-done-work',
+              )}
+            {renderSection(
+              'Unresolved questions',
+              shown.questions,
+              'None recorded.',
+              'handoff-unresolved',
+            )}
 
-                <p style={{ margin: 0, fontSize: 14.5 }}>{displayedProposal.summary}</p>
-
-                {displayedProposal.recommendedNextActions.length > 0 && (
-                  <ul className="handoff-item-list">
-                    {displayedProposal.recommendedNextActions.map((act, idx) => (
-                      <li key={idx} className="handoff-item">
-                        <span className="handoff-item-statement">{act.title}</span>
-                        <span className="handoff-item-rationale">{act.detail}</span>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                          {act.referencedRecordIds.map((refId) => (
-                            <button
-                              key={refId}
-                              type="button"
-                              className="citation-link-btn"
-                              onClick={() => onInspectRecordEvidence(refId)}
-                            >
-                              Inspect {refId.slice(0, 12)}
-                            </button>
-                          ))}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+            {shown.superseded.length > 0 && (
+              <section className="doc-section" data-testid="handoff-superseded">
+                <div className="doc-section-head">
+                  <h3 className="doc-section-title">Superseded (history only, do not re-apply)</h3>
+                  <span className="doc-section-count">{shown.superseded.length}</span>
+                </div>
+                <ul className="doc-items">{shown.superseded.map((e) => renderEntry(e, true))}</ul>
               </section>
             )}
 
-            {/* Superseded History */}
-            {displayedSuperseded.length > 0 && (
-              <section className="handoff-section">
-                <h3>Superseded Decisions (Do not re-apply)</h3>
-                <ul className="handoff-item-list">
-                  {displayedSuperseded.map((s) => (
-                    <li key={s.recordId} className="handoff-item">
-                      <span style={{ textDecoration: 'line-through', color: 'var(--text-secondary)' }}>
-                        {s.statement}
+            {activeSnapshot
+              ? embeddedProposal && renderProposal(embeddedProposal, 'embedded')
+              : latestProposal && renderProposal(latestProposal, 'embedded')}
+
+            <section className="doc-section">
+              <div className="doc-section-head">
+                <h3 className="doc-section-title">Sources</h3>
+                <span className="doc-section-count">{shownSources.length}</span>
+              </div>
+              {shownSources.length === 0 ? (
+                <p className="doc-empty">No sources.</p>
+              ) : (
+                <div style={{ marginTop: 4 }}>
+                  {shownSources.map((m) => (
+                    <div key={m.sourceId} className="doc-source-row">
+                      <span>
+                        {m.title}, revision {m.revisionNumber},{' '}
+                        {m.recordedDate ? `dated ${m.recordedDate}` : 'date unknown'}
                       </span>
                       <button
                         type="button"
-                        className="citation-link-btn"
-                        onClick={() => onInspectRecordEvidence(s.recordId)}
+                        className="btn btn--link"
+                        onClick={() => onOpenSource(m.sourceId)}
+                        data-testid={`handoff-open-source-${m.sourceId}`}
                       >
-                        {s.sourceTitle} · Rev #{s.sourceRevisionNumber}
+                        Read source
                       </button>
-                    </li>
+                    </div>
                   ))}
-                </ul>
-              </section>
-            )}
-
-            {/* Evidence & Source References */}
-            <section className="handoff-section">
-              <h3>Evidence Sources</h3>
-              {(activeSnapshot?.sourceManifest ??
-                sources
-                  .filter((s) => s.status === 'active')
-                  .map((s) => {
-                    const rev = revisionsById.get(s.currentRevisionId);
-                    return {
-                      sourceId: s.id,
-                      title: s.title,
-                      revisionNumber: rev?.revisionNumber ?? 1,
-                      charCount: rev?.charCount ?? 0,
-                      recordedDate: s.recordedDate,
-                    };
-                  })).map((m) => (
-                <div
-                  key={m.sourceId}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '6px 0',
-                    borderBottom: '1px solid var(--border-subtle)',
-                    fontSize: 13.5,
-                  }}
-                >
-                  <span>
-                    <strong>{m.title}</strong> · Rev #{m.revisionNumber} ·{' '}
-                    {m.recordedDate ?? 'Date unknown'} ({m.charCount.toLocaleString()} chars)
-                  </span>
-                  <button
-                    type="button"
-                    className="citation-link-btn"
-                    onClick={() => onOpenSource(m.sourceId)}
-                    data-testid={`handoff-open-source-${m.sourceId}`}
-                  >
-                    Read source
-                  </button>
                 </div>
-              ))}
+              )}
             </section>
 
-            {/* Hidden Markdown hook for tests inspecting markdown text directly while in document view?
-                No—let's keep Raw Markdown tab clean and expose snapshot-markdown-preview when switched OR via details! */}
+            <p className="field-hint" style={{ marginTop: 24 }}>
+              {STATIC_COPY_NOTICE}
+            </p>
+
             {activeSnapshot && (
-              <details className="technical-details">
-                <summary>Snapshot integrity &amp; raw Markdown preview</summary>
-                <dl className="tech-dl" style={{ marginBottom: 10 }}>
+              <details className="details" style={{ marginTop: 14 }}>
+                <summary>Technical details</summary>
+                <dl className="kv">
                   <dt>Snapshot ID</dt>
-                  <dd>{activeSnapshot.id}</dd>
-                  <dt>Content SHA-256</dt>
-                  <dd>{activeSnapshot.snapshotHash}</dd>
+                  <dd className="mono">{activeSnapshot.id}</dd>
+                  <dt>Content hash</dt>
+                  <dd className="mono" data-testid="snapshot-hash">
+                    {activeSnapshot.snapshotHash}
+                  </dd>
+                  <dt>Source hashes</dt>
+                  <dd className="mono">
+                    {activeSnapshot.sourceManifest.map((m) => (
+                      <div key={m.sourceId}>
+                        rev {m.revisionNumber}: {m.contentHash}
+                      </div>
+                    ))}
+                  </dd>
                 </dl>
-                <pre className="raw-markdown-pre" data-testid="snapshot-markdown-preview">
-                  {markdownPreviewText}
-                </pre>
               </details>
             )}
           </article>
         )}
 
-        {/* Secondary Tool: Compare Previous JSON Export */}
-        <section className="callout-box" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-          <div>
-            <strong style={{ fontSize: 13.5 }}>Compare against a previous handoff export</strong>
+        {activeSnapshot && separateProposal && renderProposal(separateProposal, 'separate')}
+
+        <section className="secondary-tool">
+          <div style={{ minWidth: 0, flex: '1 1 300px' }}>
+            <strong>Compare with an earlier export</strong>
             <div className="field-hint">
-              Import an earlier Rebrief <code>.json</code> manifest to see which sources, tasks, or decisions changed.
+              Choose a JSON manifest you downloaded before to see what changed since. Nothing is
+              imported or changed.
             </div>
           </div>
-          <div>
-            <input
-              ref={compareInputRef}
-              type="file"
-              accept=".json,application/json"
-              className="sr-only"
-              data-testid="compare-manifest-file-input"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                setManifestDiffError(null);
-                void file.text().then((raw) => {
-                  try {
-                    const diff = compareManifestJsonWithWorkspace({
+          <input
+            ref={compareInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            data-testid="compare-manifest-file-input"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (!file) return;
+              setManifestDiffError(null);
+              setManifestDiff(null);
+              void file
+                .text()
+                .then((raw) =>
+                  setManifestDiff(
+                    compareManifestJsonWithWorkspace({
                       rawManifestJson: raw,
                       workspace,
                       sources,
                       revisions,
                       records,
-                    });
-                    setManifestDiff(diff);
-                  } catch (err) {
-                    setManifestDiffError(err instanceof Error ? err.message : String(err));
-                  }
-                });
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => compareInputRef.current?.click()}
-              data-testid="compare-manifest-btn"
-            >
-              Compare .json manifest
-            </button>
-          </div>
+                    }),
+                  ),
+                )
+                .catch((err: unknown) =>
+                  setManifestDiffError(err instanceof Error ? err.message : String(err)),
+                );
+            }}
+          />
+          <button
+            type="button"
+            className="btn"
+            onClick={() => compareInputRef.current?.click()}
+            data-testid="compare-manifest-btn"
+          >
+            Choose manifest
+          </button>
         </section>
 
         {manifestDiffError && (
-          <div className="callout-box callout-error">{manifestDiffError}</div>
+          <div className="callout callout--error" role="alert">
+            {manifestDiffError}
+          </div>
         )}
 
         {manifestDiff && (
-          <div className="callout-box" data-testid="manifest-comparison-report">
+          <div className="callout" data-testid="manifest-comparison-report">
             <strong>
-              Changes since snapshot {manifestDiff.baselineSnapshotId} (
-              {new Date(manifestDiff.baselineCreatedAt).toLocaleString()})
+              Compared with the export saved {formatDateTime(manifestDiff.baselineCreatedAt)}
             </strong>
-            <ul style={{ margin: '0 0 0 18px', padding: 0, fontSize: 13.5 }}>
-              {manifestDiff.goalChanged && <li>Project goal changed.</li>}
-              {manifestDiff.changedSources.map((cs) => (
-                <li key={cs.sourceId}>
-                  Source “{cs.title}”: <strong>{cs.status.replace(/_/g, ' ')}</strong>
-                </li>
-              ))}
-              {manifestDiff.newSourcesCount > 0 && (
-                <li>{manifestDiff.newSourcesCount} new active source(s) added.</li>
-              )}
-              {manifestDiff.addedAcceptedStatements.map((s, i) => (
-                <li key={`add-${i}`}>Added confirmed item: “{s}”</li>
-              ))}
-              {manifestDiff.removedOrSupersededStatements.map((s, i) => (
-                <li key={`rem-${i}`}>Removed or superseded: “{s}”</li>
-              ))}
-              {manifestDiff.changedTaskStatements.map((s, i) => (
-                <li key={`tsk-${i}`}>Task status changed: “{s}”</li>
-              ))}
-            </ul>
+            {!manifestDiff.goalChanged &&
+            manifestDiff.changedSources.every((c) => c.status === 'unchanged') &&
+            manifestDiff.newSourcesCount === 0 &&
+            manifestDiff.addedAcceptedStatements.length === 0 &&
+            manifestDiff.removedOrSupersededStatements.length === 0 &&
+            manifestDiff.changedTaskStatements.length === 0 ? (
+              <span>No differences found in goal, sources, decisions, constraints or tasks.</span>
+            ) : (
+              <ul>
+                {manifestDiff.goalChanged && <li>The goal changed.</li>}
+                {manifestDiff.changedSources
+                  .filter((c) => c.status !== 'unchanged')
+                  .map((c) => (
+                    <li key={c.sourceId}>
+                      Source "{c.title}" {c.status === 'revised' ? 'was replaced' : 'was deleted'}.
+                    </li>
+                  ))}
+                {manifestDiff.newSourcesCount > 0 && (
+                  <li>
+                    {manifestDiff.newSourcesCount} source{manifestDiff.newSourcesCount === 1 ? ' was' : 's were'} added.
+                  </li>
+                )}
+                {manifestDiff.addedAcceptedStatements.map((s) => (
+                  <li key={`add-${s}`}>Now confirmed: "{s}"</li>
+                ))}
+                {manifestDiff.removedOrSupersededStatements.map((s) => (
+                  <li key={`rem-${s}`}>No longer confirmed: "{s}"</li>
+                ))}
+                {manifestDiff.changedTaskStatements.map((s) => (
+                  <li key={`task-${s}`}>Task changed: "{s}"</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
       </div>

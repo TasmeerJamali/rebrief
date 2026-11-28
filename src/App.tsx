@@ -1,20 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import {
-  CheckSquare,
-  FileText,
-  Menu,
-  MoreHorizontal,
-  Plus,
-  Send,
-  Settings,
-  WifiOff,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FileText, ListChecks, Menu, Plus, ScrollText, Settings, WifiOff, X } from 'lucide-react';
 import { evaluateSnapshotFreshness } from './domain/handoff';
-import type { Source } from './domain/types';
-import { useRebriefController } from './state/useRebriefController';
-import { DropdownMenu } from './components/primitives/DropdownMenu';
-import { ModalDialog } from './components/primitives/ModalDialog';
+import { INPUT_BUDGET } from './domain/limits';
+import type { EvidenceRecord, Source } from './domain/types';
+import {
+  useRebriefController,
+  type ControllerDependencies,
+  type PrimaryScreen,
+  type ReviewTabFilter,
+} from './state/useRebriefController';
+import { DropdownMenu, type DropdownMenuEntry } from './components/primitives/DropdownMenu';
+import { APP_SHELL_ROOT_ID, ModalDialog } from './components/primitives/ModalDialog';
 import { CloudApprovalModal } from './components/screens/CloudApprovalModal';
 import { ComparisonScreen } from './components/screens/ComparisonScreen';
 import { HandoffScreen } from './components/screens/HandoffScreen';
@@ -23,444 +19,454 @@ import { ManualItemModal } from './components/screens/ManualItemModal';
 import { ReviewScreen } from './components/screens/ReviewScreen';
 import { SettingsScreen } from './components/screens/SettingsScreen';
 import { SourcesScreen } from './components/screens/SourcesScreen';
+import { APP_UPDATE_READY_EVENT } from './pwa/registerServiceWorker';
 
-export const App: React.FC = () => {
-  const ctrl = useRebriefController();
+function tabForRecord(rec: EvidenceRecord | undefined): ReviewTabFilter {
+  if (!rec) return 'needs_review';
+  if (rec.lifecycleState === 'superseded' || rec.lifecycleState === 'rejected') return 'history';
+  if (rec.lifecycleState === 'needs_review' || rec.lifecycleState === 'proposed') return 'needs_review';
+  return 'current';
+}
 
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+const BrandMark: React.FC = () => (
+  <svg className="brand-mark" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+    <rect x="1.5" y="3" width="15" height="2" rx="1" fill="currentColor" opacity="0.35" />
+    <rect x="1.5" y="8" width="15" height="2.6" rx="1.3" fill="currentColor" />
+    <rect x="1.5" y="13.6" width="9" height="2" rx="1" fill="currentColor" opacity="0.35" />
+  </svg>
+);
 
-  // Modal states
-  const [importModalState, setImportModalState] = useState<{
+export const App: React.FC<{ readonly deps?: ControllerDependencies }> = ({ deps }) => {
+  const ctrl = useRebriefController(deps);
+  const { bundle, currentProjectUi } = ctrl;
+
+  const [navOpen, setNavOpen] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
+
+  const [importModal, setImportModal] = useState<{
     open: boolean;
     mode: 'import' | 'replace';
-    targetSource?: Source | null;
-  }>({ open: false, mode: 'import', targetSource: null });
+    target: Source | null;
+  }>({ open: false, mode: 'import', target: null });
 
-  const [manualModalState, setManualModalState] = useState<{
+  const [manualModal, setManualModal] = useState<{
     open: boolean;
-    prefill?: { sourceId: string; quote: string } | null;
+    prefill: { sourceId: string; quote: string } | null;
   }>({ open: false, prefill: null });
 
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
 
-  const [projectNameDialog, setProjectNameDialog] = useState<{
+  const [projectDialog, setProjectDialog] = useState<{
     open: boolean;
-    mode: 'create' | 'rename';
-    nameDraft: string;
-    goalDraft: string;
-  }>({ open: false, mode: 'create', nameDraft: '', goalDraft: '' });
+    name: string;
+    goal: string;
+    busy: boolean;
+    error: string | null;
+  }>({ open: false, name: '', goal: '', busy: false, error: null });
+
+  useEffect(() => {
+    const onUpdate = () => setUpdateReady(true);
+    window.addEventListener(APP_UPDATE_READY_EVENT, onUpdate);
+    return () => window.removeEventListener(APP_UPDATE_READY_EVENT, onUpdate);
+  }, []);
+
+  // Success and information notices clear themselves; warnings and errors stay until dismissed.
+  const { notice, dismissNotice } = ctrl;
+  useEffect(() => {
+    if (!notice || (notice.kind !== 'success' && notice.kind !== 'info')) return;
+    const timer = window.setTimeout(dismissNotice, 9000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notice]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNavOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [navOpen]);
 
   const activeSources = useMemo(
-    () => (ctrl.bundle?.sources ?? []).filter((s) => s.status === 'active'),
-    [ctrl.bundle?.sources],
+    () => (bundle?.sources ?? []).filter((s) => s.status === 'active'),
+    [bundle?.sources],
   );
 
-  const reviewAttentionCount = useMemo(() => {
-    if (!ctrl.bundle) return 0;
-    return ctrl.bundle.records.filter(
-      (r) => r.lifecycleState === 'needs_review' || r.lifecycleState === 'proposed',
-    ).length;
-  }, [ctrl.bundle]);
+  const queueCount = useMemo(
+    () =>
+      (bundle?.records ?? []).filter(
+        (r) => r.lifecycleState === 'needs_review' || r.lifecycleState === 'proposed',
+      ).length,
+    [bundle?.records],
+  );
+  const confirmedCount = useMemo(
+    () => (bundle?.records ?? []).filter((r) => r.lifecycleState === 'accepted').length,
+    [bundle?.records],
+  );
 
-  const confirmedCount = useMemo(() => {
-    if (!ctrl.bundle) return 0;
-    return ctrl.bundle.records.filter((r) => r.lifecycleState === 'accepted').length;
-  }, [ctrl.bundle]);
+  const latestSnapshotState: 'none' | 'current' | 'stale' = useMemo(() => {
+    const latest = bundle?.snapshots[0];
+    if (!bundle || !latest) return 'none';
+    return evaluateSnapshotFreshness({
+      snapshot: latest,
+      workspace: bundle.workspace,
+      sources: bundle.sources,
+      revisions: bundle.revisions,
+      records: bundle.records,
+    }).freshness === 'current'
+      ? 'current'
+      : 'stale';
+  }, [bundle]);
 
-  const latestSnapshotStale = useMemo(() => {
-    if (!ctrl.bundle || ctrl.bundle.snapshots.length === 0) return false;
-    const latest = ctrl.bundle.snapshots[0]!;
-    return (
-      evaluateSnapshotFreshness({
-        snapshot: latest,
-        workspace: ctrl.bundle.workspace,
-        sources: ctrl.bundle.sources,
-        revisions: ctrl.bundle.revisions,
-        records: ctrl.bundle.records,
-      }).freshness === 'needs_review'
-    );
-  }, [ctrl.bundle]);
+  const outgoingCloudDraft = useMemo(
+    () => (bundle && currentProjectUi ? ctrl.buildCloudDraft(bundle, currentProjectUi.cloudDraft) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bundle, currentProjectUi?.cloudDraft],
+  );
 
-  const outgoingCloudDraft = useMemo(() => {
-    if (!ctrl.bundle || !ctrl.currentProjectUi) return null;
-    return ctrl.buildCurrentCloudDraft(ctrl.bundle, ctrl.currentProjectUi.cloudDraft);
-  }, [ctrl]);
-
-  const comparisonPair = useMemo(() => {
-    const comp = ctrl.currentProjectUi?.comparison;
-    if (!comp?.open || !ctrl.bundle) return null;
-    const left = ctrl.bundle.records.find((r) => r.id === comp.leftRecordId);
+  const comparison = useMemo(() => {
+    const comp = currentProjectUi?.comparison;
+    if (!comp || !bundle) return null;
+    const left = bundle.records.find((r) => r.id === comp.leftRecordId);
     if (!left) return null;
     const right = comp.rightRecordId
-      ? ctrl.bundle.records.find((r) => r.id === comp.rightRecordId) ?? null
+      ? (bundle.records.find((r) => r.id === comp.rightRecordId) ?? null)
       : null;
     return { left, right };
-  }, [ctrl.bundle, ctrl.currentProjectUi?.comparison]);
+  }, [bundle, currentProjectUi?.comparison]);
 
-  const viewTitle =
-    ctrl.activeScreen === 'review'
-      ? comparisonPair
-        ? 'Compare items'
+  const hasSources = Boolean(bundle && bundle.sources.length > 0);
+  const screen: PrimaryScreen = ctrl.activeScreen;
+  const showFirstUse = screen !== 'settings' && !hasSources;
+  const showingComparison = screen === 'review' && Boolean(comparison) && hasSources;
+
+  const viewTitle = showFirstUse
+    ? 'Sources'
+    : screen === 'review'
+      ? showingComparison
+        ? 'Compare'
         : 'Review'
-      : ctrl.activeScreen === 'sources'
+      : screen === 'sources'
         ? 'Sources'
-        : ctrl.activeScreen === 'handoff'
+        : screen === 'handoff'
           ? 'Handoff'
           : 'Settings';
 
-  const headerSummaryText = useMemo(() => {
-    if (!ctrl.bundle) return '';
-    if (ctrl.activeScreen === 'review') {
-      if (reviewAttentionCount > 0) {
-        return `${reviewAttentionCount} to review · ${confirmedCount} confirmed`;
-      }
-      return `${confirmedCount} confirmed`;
+  let viewSummary = '';
+  if (bundle && !showFirstUse) {
+    if (screen === 'review' && !showingComparison) {
+      viewSummary =
+        queueCount > 0
+          ? `${queueCount} to review, ${confirmedCount} confirmed`
+          : `${confirmedCount} confirmed`;
+    } else if (screen === 'sources') {
+      viewSummary = `${activeSources.length} of ${INPUT_BUDGET.MAX_ACTIVE_SOURCES} sources`;
+    } else if (screen === 'handoff') {
+      viewSummary =
+        latestSnapshotState === 'none'
+          ? 'Draft, not saved yet'
+          : latestSnapshotState === 'current'
+            ? 'Current'
+            : 'Stale - needs review';
     }
-    if (ctrl.activeScreen === 'sources') {
-      return `${activeSources.length} / 5 active`;
-    }
-    if (ctrl.activeScreen === 'handoff') {
-      if (ctrl.bundle.snapshots.length === 0) return 'Draft';
-      return latestSnapshotStale ? 'Stale — needs review' : 'Current';
-    }
-    return '';
-  }, [
-    activeSources.length,
-    confirmedCount,
-    ctrl.activeScreen,
-    ctrl.bundle,
-    latestSnapshotStale,
-    reviewAttentionCount,
-  ]);
+  }
 
-  const selectScreen = (screen: 'review' | 'sources' | 'handoff' | 'settings') => {
-    ctrl.setActiveScreen(screen);
-    if (screen !== 'review' && ctrl.currentProjectUi?.comparison?.open) {
+  const goTo = (next: PrimaryScreen) => {
+    // A message belongs to the view it appeared in; moving on clears it.
+    if (next !== ctrl.activeScreen) ctrl.dismissNotice();
+    ctrl.setActiveScreen(next);
+    if (currentProjectUi?.comparison && next !== 'review') {
       ctrl.updateCurrentProjectUi((prev) => ({ ...prev, comparison: null }));
     }
-    setMobileNavOpen(false);
+    setNavOpen(false);
   };
+
+  const openAddNotes = () => setImportModal({ open: true, mode: 'import', target: null });
+
+  const inspectRecord = (recordId: string) => {
+    const rec = bundle?.records.find((r) => r.id === recordId);
+    ctrl.updateCurrentProjectUi((prev) => ({
+      ...prev,
+      reviewTab: tabForRecord(rec),
+      selectedRecordId: recordId,
+      comparison: null,
+    }));
+    goTo('review');
+  };
+
+  const openSource = (sourceId: string) => {
+    ctrl.updateCurrentProjectUi((prev) => ({ ...prev, selectedSourceId: sourceId }));
+    goTo('sources');
+  };
+
+  /** Sources that have no items yet for their current revision. */
+  const sourcesWithoutItems = useMemo(() => {
+    if (!bundle) return [] as string[];
+    return activeSources
+      .filter((s) => !bundle.records.some((r) => r.sourceRevisionId === s.currentRevisionId))
+      .map((s) => s.id);
+  }, [activeSources, bundle]);
+
+  const extractAll = () => {
+    if (sourcesWithoutItems.length === 0) {
+      ctrl.setNotice({
+        kind: 'info',
+        message:
+          'Every source already has items. To read one again, open it in Sources and choose "Suggest items on this device".',
+      });
+      return;
+    }
+    void ctrl.extractSuggestions(sourcesWithoutItems);
+  };
+
+  const projectMenuItems: DropdownMenuEntry[] = [
+    ...(ctrl.workspaces.length > 0
+      ? [
+          { kind: 'heading' as const, id: 'projects-heading', label: 'Projects in this browser' },
+          ...ctrl.workspaces.map(
+            (w): DropdownMenuEntry => ({
+              id: `project-${w.id}`,
+              label: w.name,
+              checked: w.id === bundle?.workspace.id,
+              testId: `switch-project-${w.id}`,
+              onSelect: () => void ctrl.switchWorkspace(w.id),
+            }),
+          ),
+          { kind: 'separator' as const, id: 'sep-projects' },
+        ]
+      : []),
+    {
+      id: 'new-project',
+      label: 'New project',
+      testId: 'new-blank-workspace-btn',
+      onSelect: () => setProjectDialog({ open: true, name: '', goal: '', busy: false, error: null }),
+    },
+    {
+      id: 'sample-project',
+      label: 'Try sample project',
+      description: 'Four fictional notes to explore with.',
+      testId: 'menu-load-sample-btn',
+      onSelect: () => void ctrl.loadSampleProject(),
+    },
+    ...(bundle
+      ? [
+          { kind: 'separator' as const, id: 'sep-manage' },
+          {
+            id: 'manage-project',
+            label: 'Rename or delete this project',
+            testId: 'project-menu-manage-btn',
+            onSelect: () => {
+              ctrl.setSettingsTab('data');
+              goTo('settings');
+            },
+          } satisfies DropdownMenuEntry,
+        ]
+      : []),
+  ];
+
+  const navItem = (
+    target: PrimaryScreen,
+    label: string,
+    icon: React.ReactNode,
+    testId: string,
+    trailing?: React.ReactNode,
+  ) => (
+    <button
+      type="button"
+      className="nav-item"
+      aria-current={screen === target ? 'page' : undefined}
+      onClick={() => goTo(target)}
+      data-testid={testId}
+    >
+      <span className="nav-item-label">
+        {icon}
+        {label}
+      </span>
+      {trailing}
+    </button>
+  );
+
+  const saveLabel =
+    ctrl.saveState === 'saving'
+      ? 'Saving...'
+      : ctrl.saveState === 'saved'
+        ? 'Saved on this device'
+        : ctrl.saveState === 'error'
+          ? 'Not saved'
+          : '';
 
   return (
     <>
-      <div id="rebrief-shell-root" className="rebrief-shell">
-        {/* Persistent Project Sidebar */}
-        <aside
-          className={`sidebar ${mobileNavOpen ? 'sidebar-mobile-open' : ''}`}
-          aria-label="Project navigation"
-        >
-          <div className="sidebar-header">
-            <div className="wordmark-row">
-              <span className="wordmark">
-                <span className="wordmark-dot" aria-hidden="true" />
-                Rebrief
-              </span>
-              {mobileNavOpen && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label="Close navigation menu"
-                  onClick={() => setMobileNavOpen(false)}
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              )}
-            </div>
+      <div id={APP_SHELL_ROOT_ID} className="app-shell">
+        {navOpen && (
+          <button
+            type="button"
+            className="sidebar-scrim"
+            aria-label="Close navigation"
+            onClick={() => setNavOpen(false)}
+          />
+        )}
 
-            <div className="project-switcher-box">
-              {ctrl.workspaces.length > 0 && ctrl.bundle ? (
-                <select
-                  aria-label="Switch active project"
-                  className="project-select"
-                  value={ctrl.bundle.workspace.id}
-                  onChange={(e) => void ctrl.switchWorkspace(e.target.value)}
-                  data-testid="workspace-switcher-select"
-                >
-                  {ctrl.workspaces.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span
-                  style={{
-                    flex: 1,
-                    fontSize: 13,
-                    color: 'var(--text-secondary)',
-                    padding: '4px 6px',
-                  }}
-                >
-                  No project yet
-                </span>
-              )}
-
-              <DropdownMenu
-                triggerLabel={<MoreHorizontal size={15} aria-hidden="true" />}
-                ariaLabel="Project menu"
-                variant="sidebar"
-                align="left"
-                showChevron={false}
-                testId="project-menu-btn"
-                items={[
-                  {
-                    id: 'new-project',
-                    label: 'New project…',
-                    testId: 'new-blank-workspace-btn',
-                    onSelect: () =>
-                      setProjectNameDialog({
-                        open: true,
-                        mode: 'create',
-                        nameDraft: `Project ${ctrl.workspaces.length + 1}`,
-                        goalDraft: '',
-                      }),
-                  },
-                  ...(ctrl.bundle
-                    ? [
-                        {
-                          id: 'rename-project',
-                          label: 'Rename project…',
-                          testId: 'rename-project-menu-item',
-                          onSelect: () =>
-                            setProjectNameDialog({
-                              open: true,
-                              mode: 'rename',
-                              nameDraft: ctrl.bundle!.workspace.name,
-                              goalDraft: ctrl.bundle!.workspace.goal,
-                            }),
-                        },
-                      ]
-                    : []),
-                  {
-                    id: 'sample-reviewed',
-                    label: 'Try sample project',
-                    description: 'Synthetic TrailBeacon project (Sources A–D)',
-                    testId: 'load-sample-reviewed-btn',
-                    onSelect: () => {
-                      void ctrl.loadSampleProject(true);
-                    },
-                  },
-                  {
-                    id: 'sample-raw',
-                    label: 'Sample sources only',
-                    description: 'Sources A–D with empty review list',
-                    testId: 'load-sample-raw-btn',
-                    onSelect: () => {
-                      void ctrl.loadSampleProject(false);
-                    },
-                  },
-                  ...(ctrl.bundle
-                    ? [
-                        {
-                          id: 'delete-project',
-                          label: 'Delete project…',
-                          danger: true,
-                          testId: 'project-menu-delete-btn',
-                          onSelect: () => {
-                            ctrl.setSettingsTab('data');
-                            selectScreen('settings');
-                          },
-                        },
-                      ]
-                    : []),
-                ]}
-              />
-            </div>
+        <aside className={`sidebar ${navOpen ? 'sidebar--open' : ''}`} aria-label="Project and navigation">
+          <div className="brand">
+            <span className="brand-name">
+              <BrandMark />
+              Rebrief
+            </span>
+            {navOpen && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close navigation"
+                onClick={() => setNavOpen(false)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            )}
           </div>
 
-          <nav className="sidebar-nav" aria-label="Views">
-            <button
-              type="button"
-              className={`sidebar-nav-item ${
-                ctrl.activeScreen === 'review' ? 'sidebar-nav-item-active' : ''
-              }`}
-              onClick={() => selectScreen('review')}
-              data-testid="nav-workspace-btn"
-            >
-              <span className="sidebar-nav-left">
-                <CheckSquare size={15} aria-hidden="true" />
-                <span>Review</span>
-              </span>
-              {reviewAttentionCount > 0 && (
+          <DropdownMenu
+            trigger={bundle ? bundle.workspace.name : 'No project yet'}
+            ariaLabel="Project menu"
+            triggerClassName="project-button"
+            align="left"
+            block
+            testId="project-menu-btn"
+            items={projectMenuItems}
+          />
+
+          <nav className="nav" aria-label="Views">
+            {navItem(
+              'review',
+              'Review',
+              <ListChecks size={16} aria-hidden="true" />,
+              'nav-workspace-btn',
+              queueCount > 0 ? (
                 <span
-                  className="sidebar-count sidebar-count-attention"
+                  className="nav-count nav-count--attention"
                   data-testid="nav-needs-review-count"
+                  aria-label={`${queueCount} to review`}
                 >
-                  {reviewAttentionCount}
+                  {queueCount}
                 </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className={`sidebar-nav-item ${
-                ctrl.activeScreen === 'sources' ? 'sidebar-nav-item-active' : ''
-              }`}
-              onClick={() => selectScreen('sources')}
-              data-testid="nav-sources-btn"
-            >
-              <span className="sidebar-nav-left">
-                <FileText size={15} aria-hidden="true" />
-                <span>Sources</span>
-              </span>
-              {activeSources.length > 0 && (
-                <span className="sidebar-count">{activeSources.length}</span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className={`sidebar-nav-item ${
-                ctrl.activeScreen === 'handoff' ? 'sidebar-nav-item-active' : ''
-              }`}
-              onClick={() => selectScreen('handoff')}
-              data-testid="nav-handoff-btn"
-            >
-              <span className="sidebar-nav-left">
-                <Send size={15} aria-hidden="true" />
-                <span>Handoff</span>
-              </span>
-              {latestSnapshotStale && (
-                <span className="sidebar-count sidebar-count-attention">Stale</span>
-              )}
-            </button>
+              ) : undefined,
+            )}
+            {navItem(
+              'sources',
+              'Sources',
+              <FileText size={16} aria-hidden="true" />,
+              'nav-sources-btn',
+              activeSources.length > 0 ? (
+                <span className="nav-count" aria-label={`${activeSources.length} sources`}>
+                  {activeSources.length}
+                </span>
+              ) : undefined,
+            )}
+            {navItem(
+              'handoff',
+              'Handoff',
+              <ScrollText size={16} aria-hidden="true" />,
+              'nav-handoff-btn',
+              latestSnapshotState === 'stale' ? (
+                <span className="nav-count nav-count--attention" data-testid="nav-handoff-stale">
+                  Stale
+                </span>
+              ) : undefined,
+            )}
           </nav>
 
           <div className="sidebar-spacer" />
 
-          <div className="sidebar-footer">
+          <div className="sidebar-bottom">
             {ctrl.envReport && !ctrl.envReport.online && (
-              <div className="offline-sidebar-tag" data-testid="header-network-chip">
-                <WifiOff size={13} aria-hidden="true" />
-                <span>Offline</span>
+              <div className="offline-tag" role="status" data-testid="header-network-chip">
+                <WifiOff size={14} aria-hidden="true" />
+                Offline. Your work is saved here.
               </div>
             )}
-
-            <button
-              type="button"
-              className={`sidebar-nav-item ${
-                ctrl.activeScreen === 'settings' ? 'sidebar-nav-item-active' : ''
-              }`}
-              onClick={() => selectScreen('settings')}
-              data-testid="nav-settings-btn"
-            >
-              <span className="sidebar-nav-left">
-                <Settings size={15} aria-hidden="true" />
-                <span>Settings</span>
-              </span>
-            </button>
+            {navItem('settings', 'Settings', <Settings size={16} aria-hidden="true" />, 'nav-settings-btn')}
           </div>
         </aside>
 
-        {/* Primary Working Area */}
-        <div className="shell-main-column">
-          <header className="contextual-header">
-            <div className="header-left">
+        <div className="main-column">
+          <header className="topbar">
+            <div className="topbar-left">
               <button
                 type="button"
                 className="icon-btn mobile-menu-btn"
-                aria-label="Open navigation menu"
-                onClick={() => setMobileNavOpen(true)}
+                aria-label="Open navigation"
+                onClick={() => setNavOpen(true)}
                 data-testid="mobile-menu-trigger"
               >
                 <Menu size={18} aria-hidden="true" />
               </button>
-
-              <div className="header-breadcrumb">
-                {ctrl.bundle && (
-                  <>
-                    <span className="header-project-name">
-                      {ctrl.bundle.workspace.name}
-                    </span>
-                    <span className="header-sep" aria-hidden="true">
-                      /
-                    </span>
-                  </>
-                )}
-                <h1 className="header-view-title">{viewTitle}</h1>
-                {headerSummaryText && (
-                  <span className="header-meta-count">{headerSummaryText}</span>
-                )}
-              </div>
-
-              {ctrl.bundle?.workspace.isSampleWorkspace && (
+              <h1 className="topbar-title" data-testid="view-title">
+                {viewTitle}
+              </h1>
+              {viewSummary && (
+                <span className="topbar-summary" data-testid="view-summary">
+                  {viewSummary}
+                </span>
+              )}
+              {bundle?.workspace.isSampleWorkspace && (
                 <span className="sample-tag" data-testid="sample-workspace-badge">
-                  Sample project
+                  Sample project, fictional content
                 </span>
               )}
             </div>
 
-            <div className="header-right">
-              {ctrl.savingInFlight ? (
-                <span className="save-indicator">Saving…</span>
-              ) : ctrl.lastSavedAt ? (
-                <span className="save-indicator" data-testid="saved-indicator">
-                  Saved
+            <div className="topbar-right">
+              {saveLabel && (
+                <span
+                  className={`save-state ${ctrl.saveState === 'error' ? 'save-state--error' : ''}`}
+                  role="status"
+                  data-testid="saved-indicator"
+                  data-save-state={ctrl.saveState}
+                >
+                  {saveLabel}
                 </span>
-              ) : null}
-
-              {/* Single clear contextual primary action per view */}
-              {ctrl.activeScreen === 'review' && ctrl.bundle && (
-                activeSources.length === 0 ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() =>
-                      setImportModalState({ open: true, mode: 'import', targetSource: null })
-                    }
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                    Add notes
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => selectScreen('handoff')}
-                    data-testid="header-prepare-handoff-btn"
-                  >
-                    Prepare handoff
-                  </button>
-                )
               )}
 
-              {ctrl.activeScreen === 'sources' &&
-                ctrl.bundle &&
-                ctrl.bundle.sources.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={activeSources.length >= 5}
-                    onClick={() =>
-                      setImportModalState({ open: true, mode: 'import', targetSource: null })
-                    }
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                    Add notes
-                  </button>
-                )}
-
-              {ctrl.activeScreen === 'settings' && ctrl.bundle && (
+              {/* One action per view: the one that moves the work forward. */}
+              {!showFirstUse && screen === 'review' && !showingComparison && confirmedCount > 0 && (
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  onClick={() => selectScreen('review')}
+                  className={`btn ${queueCount === 0 ? 'btn--primary' : ''}`}
+                  onClick={() => goTo('handoff')}
+                  data-testid="header-prepare-handoff-btn"
                 >
-                  Back to Review
+                  Prepare handoff
+                </button>
+              )}
+              {!showFirstUse && screen === 'sources' && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={activeSources.length >= INPUT_BUDGET.MAX_ACTIVE_SOURCES}
+                  onClick={openAddNotes}
+                  data-testid="header-add-notes-btn"
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  Add notes
                 </button>
               )}
             </div>
           </header>
 
+          {updateReady && (
+            <div className="banner" role="status" data-testid="update-ready-banner">
+              <span>A newer version of Rebrief is ready. Your data stays in this browser.</span>
+              <button type="button" className="btn" onClick={() => window.location.reload()}>
+                Reload
+              </button>
+            </div>
+          )}
+
           {ctrl.storageError && (
-            <div className="inline-banner inline-banner-error" role="alert" data-testid="storage-error-banner">
+            <div className="banner banner--error" role="alert" data-testid="storage-error-banner">
               <span>{ctrl.storageError}</span>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ minHeight: 28, padding: '2px 8px' }}
-                onClick={ctrl.dismissStorageError}
-              >
+              <button type="button" className="btn btn--quiet" onClick={ctrl.dismissStorageError}>
                 Dismiss
               </button>
             </div>
@@ -468,262 +474,235 @@ export const App: React.FC = () => {
 
           {ctrl.notice && (
             <div
-              className={`inline-banner inline-banner-${ctrl.notice.kind}`}
-              role="status"
+              className={`banner banner--${ctrl.notice.kind}`}
+              role={ctrl.notice.kind === 'error' ? 'alert' : 'status'}
               data-testid="global-status-banner"
             >
               <span>{ctrl.notice.message}</span>
               <button
                 type="button"
-                className="btn btn-ghost"
-                style={{ minHeight: 28, padding: '2px 8px' }}
+                className="icon-btn"
+                aria-label="Dismiss message"
                 onClick={ctrl.dismissNotice}
               >
-                Dismiss
+                <X size={15} aria-hidden="true" />
               </button>
             </div>
           )}
 
-          <main className="workspace-stage">
+          <main className="stage">
             {ctrl.loadingStorage ? (
-              <div className="empty-pane-state" style={{ flex: 1, justifyContent: 'center' }}>
-                <p>Opening local project…</p>
+              <div className="empty" role="status">
+                <span>Opening your projects...</span>
               </div>
-            ) : ctrl.activeScreen === 'settings' ? (
+            ) : screen === 'settings' ? (
               <SettingsScreen
                 activeTab={ctrl.settingsTab}
                 onChangeTab={ctrl.setSettingsTab}
                 envReport={ctrl.envReport}
-                hasObservedLocalExecution={ctrl.hasObservedLocalExecution}
-                hasObservedCloudExecution={ctrl.hasObservedCloudExecution}
+                latestOnDeviceRun={ctrl.latestOnDeviceRun}
+                latestCloudRun={ctrl.latestCloudRun}
                 preparingLocalModel={ctrl.preparingLocalModel}
                 prepareProgress={ctrl.prepareProgress}
                 prepareError={ctrl.prepareError}
                 actorLabel={ctrl.actorLabel}
                 chunkCharLimit={ctrl.chunkCharLimit}
                 workspaceCount={ctrl.workspaces.length}
-                activeWorkspaceName={ctrl.bundle?.workspace.name ?? null}
+                activeWorkspace={bundle?.workspace ?? null}
                 activeSourceCount={activeSources.length}
-                recordCount={ctrl.bundle?.records.length ?? 0}
-                snapshotCount={ctrl.bundle?.snapshots.length ?? 0}
+                recordCount={bundle?.records.length ?? 0}
+                snapshotCount={bundle?.snapshots.length ?? 0}
                 quarantinedCount={ctrl.quarantinedCount}
                 observations={ctrl.observations}
                 onChangeActorLabel={ctrl.setActorLabel}
                 onChangeChunkCharLimit={ctrl.setChunkCharLimit}
-                onPrepareLocalAi={ctrl.prepareLocalAi}
+                onPrepareLocalAi={() => void ctrl.prepareLocalAi()}
                 onRefreshEnv={ctrl.refreshDiagnosticsAndEnv}
                 onPurgeQuarantined={ctrl.purgeQuarantinedProposals}
+                onRenameProject={ctrl.renameCurrentProject}
                 onDeleteCurrentProject={ctrl.deleteCurrentProject}
               />
-            ) : !ctrl.bundle ||
-              (ctrl.activeScreen === 'sources' || ctrl.bundle.sources.length === 0) ? (
+            ) : !bundle || !hasSources || screen === 'sources' ? (
               <SourcesScreen
-                hasWorkspace={Boolean(ctrl.bundle)}
-                sources={ctrl.bundle?.sources ?? []}
-                revisions={ctrl.bundle?.revisions ?? []}
+                hasWorkspace={Boolean(bundle)}
+                sources={bundle?.sources ?? []}
+                revisions={bundle?.revisions ?? []}
                 revisionsById={ctrl.revisionsById}
-                records={ctrl.bundle?.records ?? []}
-                selectedSourceId={ctrl.currentProjectUi?.selectedSourceId ?? null}
+                records={bundle?.records ?? []}
+                selectedSourceId={currentProjectUi?.selectedSourceId ?? null}
                 envReport={ctrl.envReport}
                 preparingLocalModel={ctrl.preparingLocalModel}
                 prepareProgress={ctrl.prepareProgress}
-                currentExtraction={ctrl.currentExtraction}
+                extraction={ctrl.currentExtraction}
                 onSelectSource={(srcId) =>
-                  ctrl.updateCurrentProjectUi((prev) => ({
-                    ...prev,
-                    selectedSourceId: srcId,
-                  }))
+                  ctrl.updateCurrentProjectUi((prev) => ({ ...prev, selectedSourceId: srcId }))
                 }
-                onOpenAddNotes={() =>
-                  setImportModalState({ open: true, mode: 'import', targetSource: null })
-                }
+                onOpenAddNotes={openAddNotes}
                 onOpenReplaceSource={(source) =>
-                  setImportModalState({ open: true, mode: 'replace', targetSource: source })
+                  setImportModal({ open: true, mode: 'replace', target: source })
                 }
                 onDeleteSource={ctrl.deleteSource}
-                onTrySampleProject={() => ctrl.loadSampleProject(true)}
-                onPrepareLocalAi={ctrl.prepareLocalAi}
-                onExtractFromSource={ctrl.extractSuggestionsFromSource}
+                onTrySampleProject={() => void ctrl.loadSampleProject()}
+                onPrepareLocalAi={() => void ctrl.prepareLocalAi()}
+                onExtract={(ids) => void ctrl.extractSuggestions(ids)}
                 onCancelExtraction={() => ctrl.cancelSourceExtraction()}
-                onCreateManualFromSelection={(sourceId, quote) =>
-                  setManualModalState({ open: true, prefill: { sourceId, quote } })
+                onAddItemFromSource={(sourceId, quote) =>
+                  setManualModal({ open: true, prefill: { sourceId, quote } })
                 }
+                onOpenDeviceSettings={() => {
+                  ctrl.setSettingsTab('device');
+                  goTo('settings');
+                }}
               />
-            ) : ctrl.activeScreen === 'handoff' ? (
+            ) : screen === 'handoff' ? (
               <HandoffScreen
-                workspace={ctrl.bundle.workspace}
-                sources={ctrl.bundle.sources}
-                sourcesById={ctrl.sourcesById}
-                revisions={ctrl.bundle.revisions}
+                workspace={bundle.workspace}
+                sources={bundle.sources}
+                revisions={bundle.revisions}
                 revisionsById={ctrl.revisionsById}
-                records={ctrl.bundle.records}
-                snapshots={ctrl.bundle.snapshots}
-                selectedSnapshotId={ctrl.currentProjectUi?.selectedSnapshotId ?? null}
-                latestCloudProposal={ctrl.bundle.cloudProposals[0] ?? null}
+                records={bundle.records}
+                snapshots={bundle.snapshots}
+                selectedSnapshotId={currentProjectUi?.selectedSnapshotId ?? null}
+                cloudProposals={bundle.cloudProposals}
                 onSelectSnapshot={(snapId) =>
-                  ctrl.updateCurrentProjectUi((prev) => ({
-                    ...prev,
-                    selectedSnapshotId: snapId,
-                  }))
+                  ctrl.updateCurrentProjectUi((prev) => ({ ...prev, selectedSnapshotId: snapId }))
                 }
                 onUpdateGoal={ctrl.updateProjectGoal}
                 onCreateSnapshot={ctrl.createSnapshot}
                 onOpenCloudApproval={() => setCloudModalOpen(true)}
                 onGoToReview={() => {
-                  ctrl.updateCurrentProjectUi((prev) => ({
-                    ...prev,
-                    reviewTab: 'needs_review',
-                  }));
-                  selectScreen('review');
+                  ctrl.updateCurrentProjectUi((prev) => ({ ...prev, reviewTab: 'needs_review' }));
+                  goTo('review');
                 }}
-                onInspectRecordEvidence={(recId) => {
-                  const targetRec = ctrl.bundle?.records.find((r) => r.id === recId);
-                  const targetTab =
-                    targetRec?.lifecycleState === 'superseded' ||
-                    targetRec?.lifecycleState === 'rejected'
-                      ? 'history'
-                      : targetRec?.lifecycleState === 'needs_review' ||
-                          targetRec?.lifecycleState === 'proposed'
-                        ? 'needs_review'
-                        : 'current';
-                  ctrl.updateCurrentProjectUi((prev) => ({
-                    ...prev,
-                    reviewTab: targetTab,
-                    selectedRecordId: recId,
-                    comparison: null,
-                  }));
-                  selectScreen('review');
-                }}
-                onOpenSource={(sourceId) => {
-                  ctrl.updateCurrentProjectUi((prev) => ({
-                    ...prev,
-                    selectedSourceId: sourceId,
-                  }));
-                  selectScreen('sources');
-                }}
+                onInspectRecord={inspectRecord}
+                onOpenSource={openSource}
               />
-            ) : comparisonPair ? (
+            ) : comparison ? (
               <ComparisonScreen
-                leftRecord={comparisonPair.left}
-                rightRecord={comparisonPair.right}
-                allRecords={ctrl.bundle.records}
+                leftRecord={comparison.left}
+                rightRecord={comparison.right}
+                allRecords={bundle.records}
                 sourcesById={ctrl.sourcesById}
                 revisionsById={ctrl.revisionsById}
                 onChangeRightRecord={(rightId) =>
                   ctrl.updateCurrentProjectUi((prev) =>
                     prev.comparison
-                      ? {
-                          ...prev,
-                          comparison: { ...prev.comparison, rightRecordId: rightId },
-                        }
+                      ? { ...prev, comparison: { ...prev.comparison, rightRecordId: rightId } }
                       : prev,
                   )
                 }
-                onCloseComparison={() =>
-                  ctrl.updateCurrentProjectUi((prev) => ({ ...prev, comparison: null }))
-                }
+                onClose={() => ctrl.updateCurrentProjectUi((prev) => ({ ...prev, comparison: null }))}
                 onSupersede={ctrl.supersedeRecord}
-                onKeepOneRejectOther={ctrl.resolveComparisonKeepOneRejectOther}
-                onLeaveUnresolved={ctrl.resolveComparisonLeaveUnresolved}
+                onKeep={ctrl.keepRecordInComparison}
+                onDecideLater={ctrl.linkRecordsForLater}
               />
             ) : (
               <ReviewScreen
-                records={ctrl.bundle.records}
-                sources={ctrl.bundle.sources}
+                records={bundle.records}
+                sources={bundle.sources}
                 sourcesById={ctrl.sourcesById}
                 revisionsById={ctrl.revisionsById}
-                reviewTab={ctrl.currentProjectUi?.reviewTab ?? 'needs_review'}
-                selectedRecordId={ctrl.currentProjectUi?.selectedRecordId ?? null}
+                reviewTab={currentProjectUi?.reviewTab ?? 'needs_review'}
+                selectedRecordId={currentProjectUi?.selectedRecordId ?? null}
+                envReport={ctrl.envReport}
+                preparingLocalModel={ctrl.preparingLocalModel}
+                prepareProgress={ctrl.prepareProgress}
+                extraction={ctrl.currentExtraction}
+                canLoadPrewrittenSampleReview={ctrl.canLoadPrewrittenSampleReview}
                 onChangeTab={(tab) =>
                   ctrl.updateCurrentProjectUi((prev) => ({ ...prev, reviewTab: tab }))
                 }
                 onSelectRecord={(recId) =>
-                  ctrl.updateCurrentProjectUi((prev) => ({
-                    ...prev,
-                    selectedRecordId: recId,
-                  }))
+                  ctrl.updateCurrentProjectUi((prev) => ({ ...prev, selectedRecordId: recId }))
                 }
-                onOpenManualItemModal={() =>
-                  setManualModalState({ open: true, prefill: null })
-                }
-                onOpenAddNotes={() =>
-                  setImportModalState({ open: true, mode: 'import', targetSource: null })
-                }
+                onOpenManualItem={() => setManualModal({ open: true, prefill: null })}
+                onExtractAll={extractAll}
+                onCancelExtraction={() => ctrl.cancelSourceExtraction()}
+                onPrepareLocalAi={() => void ctrl.prepareLocalAi()}
+                onLoadPrewrittenSampleReview={() => {
+                  ctrl.loadPrewrittenSampleReview().catch((err: unknown) =>
+                    ctrl.setNotice({
+                      kind: 'error',
+                      message: err instanceof Error ? err.message : String(err),
+                    }),
+                  );
+                }}
+                onPrepareHandoff={() => goTo('handoff')}
                 onConfirmRecord={ctrl.confirmRecord}
-                onEditRecord={ctrl.editRecord}
+                onSaveDraft={ctrl.saveRecordDraft}
                 onTransitionRecord={ctrl.transitionRecord}
                 onSetTaskCompletion={ctrl.setTaskCompletion}
                 onOpenComparison={(recId, partnerId) => {
-                  const fallbackPartner =
-                    partnerId ??
-                    ctrl.bundle?.records.find((r) => r.id !== recId)?.id ??
-                    null;
+                  const partner =
+                    partnerId ?? bundle.records.find((r) => r.id !== recId)?.id ?? null;
                   ctrl.updateCurrentProjectUi((prev) => ({
                     ...prev,
                     selectedRecordId: recId,
-                    comparison: {
-                      open: true,
-                      leftRecordId: recId,
-                      rightRecordId: fallbackPartner,
-                    },
+                    comparison: { leftRecordId: recId, rightRecordId: partner },
                   }));
                 }}
-                onJumpToSource={(sourceId) => {
-                  ctrl.updateCurrentProjectUi((prev) => ({
-                    ...prev,
-                    selectedSourceId: sourceId,
-                  }));
-                  selectScreen('sources');
-                }}
+                onOpenSource={openSource}
               />
             )}
           </main>
         </div>
       </div>
 
-      {/* Modals */}
       <ImportNotesModal
-        open={importModalState.open}
-        mode={importModalState.mode}
+        open={importModal.open}
+        mode={importModal.mode}
         activeSourceCount={activeSources.length}
-        targetSource={importModalState.targetSource}
+        targetSource={importModal.target}
         targetRevision={
-          importModalState.targetSource
-            ? ctrl.revisionsById.get(importModalState.targetSource.currentRevisionId) ?? null
+          importModal.target
+            ? (ctrl.revisionsById.get(importModal.target.currentRevisionId) ?? null)
             : null
         }
-        isSampleWorkspace={ctrl.bundle?.workspace.isSampleWorkspace}
-        onClose={() =>
-          setImportModalState({ open: false, mode: 'import', targetSource: null })
+        dependentItemCount={
+          importModal.target
+            ? (bundle?.records ?? []).filter(
+                (r) =>
+                  r.sourceId === importModal.target!.id &&
+                  r.lifecycleState !== 'rejected' &&
+                  r.lifecycleState !== 'superseded',
+              ).length
+            : 0
         }
+        onClose={() => setImportModal((prev) => ({ ...prev, open: false }))}
         onSubmitImport={ctrl.importSource}
         onSubmitReplace={ctrl.replaceSource}
       />
 
       <ManualItemModal
-        open={manualModalState.open}
+        open={manualModal.open}
         activeSources={activeSources}
         revisionsById={ctrl.revisionsById}
-        prefill={manualModalState.prefill}
-        onClose={() => setManualModalState({ open: false, prefill: null })}
+        prefill={manualModal.prefill}
+        reviewerName={ctrl.actorLabel}
+        onClose={() => setManualModal((prev) => ({ ...prev, open: false }))}
         onCreateItem={ctrl.createManualItem}
       />
 
-      {ctrl.bundle && ctrl.currentProjectUi && outgoingCloudDraft && (
+      {bundle && currentProjectUi && outgoingCloudDraft && (
         <CloudApprovalModal
           open={cloudModalOpen}
-          workspace={ctrl.bundle.workspace}
-          records={ctrl.bundle.records}
+          workspace={bundle.workspace}
+          records={bundle.records}
           sourcesById={ctrl.sourcesById}
           revisionsById={ctrl.revisionsById}
-          cloudDraftState={ctrl.currentProjectUi.cloudDraft}
+          cloudDraftState={currentProjectUi.cloudDraft}
           outgoingDraft={outgoingCloudDraft}
+          cloudProposals={bundle.cloudProposals}
           cloudConfigured={Boolean(ctrl.envReport?.cloudConfigured)}
+          cloudConfigIssue={ctrl.envReport?.cloudConfigIssue ?? null}
+          cloudModelName={ctrl.envReport?.cloudModelName ?? 'the cloud model'}
+          online={ctrl.envReport?.online ?? true}
           onClose={() => setCloudModalOpen(false)}
           onOpenCloudSettings={() => {
             ctrl.setSettingsTab('cloud');
-            selectScreen('settings');
+            goTo('settings');
           }}
+          onViewInHandoff={() => goTo('handoff')}
           onMutateCloudDraft={ctrl.mutateCloudDraft}
           onApproveDraft={ctrl.approveCurrentCloudDraft}
           onSendToCloud={ctrl.sendApprovedCloudRequest}
@@ -732,82 +711,84 @@ export const App: React.FC = () => {
       )}
 
       <ModalDialog
-        open={projectNameDialog.open}
-        onClose={() => setProjectNameDialog((p) => ({ ...p, open: false }))}
-        title={
-          projectNameDialog.mode === 'create' ? 'Create new project' : 'Rename project'
-        }
+        open={projectDialog.open}
+        onClose={() => setProjectDialog((p) => ({ ...p, open: false }))}
+        title="New project"
+        description="A project keeps one piece of work together: its notes, what you confirmed, and its handoffs."
         testId="project-metadata-dialog"
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (projectNameDialog.mode === 'create') {
-              void ctrl
-                .createBlankProject(
-                  projectNameDialog.nameDraft,
-                  projectNameDialog.goalDraft,
-                )
-                .then(() => setProjectNameDialog((p) => ({ ...p, open: false })));
-            } else {
-              void ctrl
-                .renameCurrentProject(projectNameDialog.nameDraft)
-                .then(() => setProjectNameDialog((p) => ({ ...p, open: false })));
-            }
-          }}
-          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-        >
-          <div className="field-group">
-            <label className="field-label" htmlFor="proj-name-input">
-              Project name
-            </label>
-            <input
-              id="proj-name-input"
-              type="text"
-              className="text-input"
-              value={projectNameDialog.nameDraft}
-              onChange={(e) =>
-                setProjectNameDialog((p) => ({ ...p, nameDraft: e.target.value }))
-              }
-              data-testid="project-name-input"
-            />
-          </div>
-
-          {projectNameDialog.mode === 'create' && (
-            <div className="field-group">
-              <label className="field-label" htmlFor="proj-goal-input">
-                Project goal (optional)
-              </label>
-              <input
-                id="proj-goal-input"
-                type="text"
-                className="text-input"
-                placeholder="What are you finishing in the next coding session?"
-                value={projectNameDialog.goalDraft}
-                onChange={(e) =>
-                  setProjectNameDialog((p) => ({ ...p, goalDraft: e.target.value }))
-                }
-                data-testid="project-goal-input"
-              />
-            </div>
-          )}
-
-          <div className="modal-footer">
+        footer={
+          <>
             <button
               type="button"
-              className="btn btn-ghost"
-              onClick={() => setProjectNameDialog((p) => ({ ...p, open: false }))}
+              className="btn btn--quiet"
+              onClick={() => setProjectDialog((p) => ({ ...p, open: false }))}
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="btn btn-primary"
+              form="project-dialog-form"
+              className="btn btn--primary"
+              disabled={projectDialog.busy || !projectDialog.name.trim()}
               data-testid="submit-project-dialog-btn"
             >
-              {projectNameDialog.mode === 'create' ? 'Create project' : 'Save name'}
+              Create project
             </button>
+          </>
+        }
+      >
+        <form
+          id="project-dialog-form"
+          className="form-stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (projectDialog.busy) return;
+            setProjectDialog((p) => ({ ...p, busy: true, error: null }));
+            ctrl
+              .createBlankProject(projectDialog.name, projectDialog.goal)
+              .then(() => setProjectDialog((p) => ({ ...p, open: false, busy: false })))
+              .catch((err: unknown) =>
+                setProjectDialog((p) => ({
+                  ...p,
+                  busy: false,
+                  error: err instanceof Error ? err.message : String(err),
+                })),
+              );
+          }}
+        >
+          <div className="field">
+            <label className="field-label" htmlFor="new-project-name">
+              Name
+            </label>
+            <input
+              id="new-project-name"
+              type="text"
+              className="input"
+              value={projectDialog.name}
+              onChange={(e) => setProjectDialog((p) => ({ ...p, name: e.target.value }))}
+              data-testid="new-project-name-input"
+              data-autofocus
+            />
           </div>
+          <div className="field">
+            <label className="field-label" htmlFor="new-project-goal">
+              Goal (optional)
+            </label>
+            <input
+              id="new-project-goal"
+              type="text"
+              className="input"
+              placeholder="What should the next session achieve?"
+              value={projectDialog.goal}
+              onChange={(e) => setProjectDialog((p) => ({ ...p, goal: e.target.value }))}
+              data-testid="new-project-goal-input"
+            />
+          </div>
+          {projectDialog.error && (
+            <div className="callout callout--error" role="alert">
+              {projectDialog.error}
+            </div>
+          )}
         </form>
       </ModalDialog>
     </>

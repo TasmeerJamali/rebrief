@@ -8,9 +8,11 @@ import {
   editRecordWithoutConfirming,
   linkSuggestedConflict,
   replaceSourceWithNewRevision,
+  restoreRejectedRecord,
   setTaskCompletionByUser,
   supersedePriorRecord,
   transitionRecordLifecycle,
+  unlinkSuggestedConflict,
   updateWorkspaceMetadata,
   type WorkspaceStateBundle,
 } from '../domain/ledger';
@@ -20,16 +22,18 @@ import {
   DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS,
   verifyApprovalPacketWorkspaceEligibility,
 } from '../domain/approvalPacket';
-import {
-  computeMaterialStateFingerprint,
-  isRecordBackingEligible,
-} from '../domain/freshness';
+import { computeMaterialStateFingerprint, isRecordBackingEligible } from '../domain/freshness';
 import { createHandoffSnapshot } from '../domain/handoff';
-import { createSyntheticSampleWorkspaceBundle } from '../domain/sampleData';
+import {
+  buildPrewrittenSampleReview,
+  canLoadPrewrittenSampleReview,
+  createSyntheticSampleWorkspaceBundle,
+} from '../domain/sampleData';
 import { INPUT_BUDGET } from '../domain/limits';
 import { createStableId } from '../domain/crypto';
 import type {
   ApprovalPacket,
+  EvidenceRecord,
   EvidenceRecordType,
   HandoffSnapshot,
   OutgoingPacketDraft,
@@ -61,21 +65,24 @@ import {
   synthesizeContinuationFromApprovedPacket,
   type CloudModelRunner,
 } from '../ai/cloudSynthesizer';
+import { ClassifiedAiError } from '../ai/errorHandling';
 
 export type PrimaryScreen = 'review' | 'sources' | 'handoff' | 'settings';
 export type ReviewTabFilter = 'needs_review' | 'current' | 'history';
+export type SettingsTab = 'device' | 'cloud' | 'data' | 'diagnostics';
+export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 export type CloudItemFieldOverride = Partial<
   Pick<OutgoingPacketItem, 'statement' | 'rationale' | 'sourceTitle' | 'quotation'>
 >;
 
 export interface ProjectCloudDraftState {
-  readonly initialized: boolean;
   readonly selectedRecordIds: readonly string[];
   readonly includeSourceTitles: boolean;
   readonly includeQuotations: boolean;
   readonly customInstructions: string;
-  readonly goalOverride: string;
+  /** null means "use the project goal as it is"; a string is the user's edited outgoing goal. */
+  readonly goalOverride: string | null;
   readonly itemOverrides: Readonly<Record<string, CloudItemFieldOverride>>;
   readonly approvedPacket: ApprovalPacket | null;
   readonly dispatchStatus: 'idle' | 'pending' | 'succeeded' | 'failed' | 'cancelled';
@@ -89,38 +96,58 @@ export interface ProjectUiState {
   readonly selectedSourceId: string | null;
   readonly selectedSnapshotId: string | null;
   readonly comparison: {
-    readonly open: boolean;
     readonly leftRecordId: string;
     readonly rightRecordId: string | null;
   } | null;
   readonly cloudDraft: ProjectCloudDraftState;
 }
 
-export interface SyntheticTestAdapter {
-  readonly label: 'Synthetic Test Adapter';
+export interface ExtractionProgress {
+  readonly requestId: string;
+  readonly sourceIds: readonly string[];
+  readonly currentIndex: number;
+  readonly currentSourceId: string;
+  readonly chunkLabel: string;
+}
+
+export interface NoticeState {
+  readonly kind: 'info' | 'success' | 'warning' | 'error';
+  readonly message: string;
+}
+
+/** Optional runners for tests. The shipped app passes nothing and uses Firebase AI Logic. */
+export interface ControllerDependencies {
   readonly onDeviceRunner?: OnDeviceModelRunner;
   readonly cloudRunner?: CloudModelRunner;
 }
 
-declare global {
-  interface Window {
-    __REBRIEF_SYNTHETIC_TEST_ADAPTER__?: SyntheticTestAdapter;
+const REVIEWER_NAME_KEY = 'rebrief.reviewerName';
+const CHUNK_LIMIT_KEY = 'rebrief.chunkCharLimit';
+const DEFAULT_REVIEWER_NAME = 'Project owner';
+
+function readStoredPreference(key: string): string | null {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
   }
 }
 
-function getOptionalSyntheticTestAdapter(): SyntheticTestAdapter | undefined {
-  if (typeof window === 'undefined') return undefined;
-  return window.__REBRIEF_SYNTHETIC_TEST_ADAPTER__;
+function writeStoredPreference(key: string, value: string): void {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch {
+    // Preferences are a convenience; failing to store one never blocks work.
+  }
 }
 
-function createInitialCloudDraftState(goal: string): ProjectCloudDraftState {
+function createInitialCloudDraftState(): ProjectCloudDraftState {
   return {
-    initialized: false,
     selectedRecordIds: [],
     includeSourceTitles: true,
     includeQuotations: true,
     customInstructions: DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS,
-    goalOverride: goal,
+    goalOverride: null,
     itemOverrides: {},
     approvedPacket: null,
     dispatchStatus: 'idle',
@@ -129,62 +156,74 @@ function createInitialCloudDraftState(goal: string): ProjectCloudDraftState {
   };
 }
 
+function isQueued(r: EvidenceRecord): boolean {
+  return r.lifecycleState === 'needs_review' || r.lifecycleState === 'proposed';
+}
+
 function createInitialProjectUiState(bundle: WorkspaceStateBundle): ProjectUiState {
-  const firstNeedsReview = bundle.records.find(
-    (r) => r.lifecycleState === 'needs_review' || r.lifecycleState === 'proposed',
-  );
+  const firstQueued =
+    bundle.records.find((r) => r.lifecycleState === 'needs_review') ??
+    bundle.records.find((r) => r.lifecycleState === 'proposed');
   const firstCurrent = bundle.records.find(
     (r) => r.lifecycleState === 'accepted' || r.lifecycleState === 'unresolved',
   );
-  const initialTab: ReviewTabFilter = firstNeedsReview ? 'needs_review' : 'current';
-  const initialSelectedRecord = (firstNeedsReview ?? firstCurrent ?? bundle.records[0])?.id ?? null;
-  const initialSelectedSource =
-    bundle.sources.find((s) => s.status === 'active')?.id ?? bundle.sources[0]?.id ?? null;
-
   return {
-    reviewTab: initialTab,
-    selectedRecordId: initialSelectedRecord,
-    selectedSourceId: initialSelectedSource,
-    selectedSnapshotId: bundle.snapshots[0]?.id ?? null,
+    reviewTab: firstQueued || !firstCurrent ? 'needs_review' : 'current',
+    selectedRecordId: (firstQueued ?? firstCurrent ?? bundle.records[0])?.id ?? null,
+    selectedSourceId:
+      bundle.sources.find((s) => s.status === 'active')?.id ?? bundle.sources[0]?.id ?? null,
+    selectedSnapshotId: null,
     comparison: null,
-    cloudDraft: createInitialCloudDraftState(bundle.workspace.goal),
+    cloudDraft: createInitialCloudDraftState(),
   };
 }
 
-export function useRebriefController() {
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function useRebriefController(deps: ControllerDependencies = {}) {
+  const depsRef = useRef(deps);
+  depsRef.current = deps;
+
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [bundle, setBundle] = useState<WorkspaceStateBundle | null>(null);
   const [loadingStorage, setLoadingStorage] = useState(true);
   const [storageError, setStorageError] = useState<string | null>(null);
-  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
-  const [savingInFlight, setSavingInFlight] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+  const [notice, setNotice] = useState<NoticeState | null>(null);
 
-  const [notice, setNotice] = useState<{
-    readonly kind: 'info' | 'success' | 'warning' | 'error';
-    readonly message: string;
-  } | null>(null);
+  const [activeScreen, setActiveScreen] = useState<PrimaryScreen>('sources');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('device');
 
-  const [activeScreen, setActiveScreen] = useState<PrimaryScreen>('review');
-  const [settingsTab, setSettingsTab] = useState<
-    'device' | 'cloud' | 'data' | 'diagnostics'
-  >('device');
-
-  const [actorLabel, setActorLabel] = useState('Project Owner');
-  const [chunkCharLimit, setChunkCharLimit] = useState<number>(
-    INPUT_BUDGET.DEFAULT_ON_DEVICE_CHUNK_CHARS,
+  const [actorLabel, setActorLabelState] = useState<string>(
+    () => readStoredPreference(REVIEWER_NAME_KEY)?.trim() || DEFAULT_REVIEWER_NAME,
   );
+  const [chunkCharLimit, setChunkCharLimitState] = useState<number>(() => {
+    const stored = Number(readStoredPreference(CHUNK_LIMIT_KEY));
+    return Number.isFinite(stored) &&
+      stored >= INPUT_BUDGET.MIN_ON_DEVICE_CHUNK_CHARS &&
+      stored <= INPUT_BUDGET.MAX_ON_DEVICE_CHUNK_CHARS
+      ? stored
+      : INPUT_BUDGET.DEFAULT_ON_DEVICE_CHUNK_CHARS;
+  });
+  const actorLabelRef = useRef(actorLabel);
+  actorLabelRef.current = actorLabel;
+  const chunkCharLimitRef = useRef(chunkCharLimit);
+  chunkCharLimitRef.current = chunkCharLimit;
 
-  // Per-project UI, selection, comparison, and cloud approval state
+  // Selection, comparison and cloud-approval state are kept per project, so switching projects
+  // can never carry a selection or an approval from one project into another.
   const [projectUiById, setProjectUiById] = useState<Record<string, ProjectUiState>>({});
   const projectUiRef = useRef<Record<string, ProjectUiState>>({});
   projectUiRef.current = projectUiById;
 
-  // Authoritative latest saved bundle per workspace ID so background completions never overwrite newer edits
+  // The latest successfully saved state of each project that was touched in this session.
+  // Every change is computed from this, never from a React closure that may be out of date.
   const latestBundlesRef = useRef<Map<string, WorkspaceStateBundle>>(new Map());
+  const commitQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const activeWorkspaceIdRef = useRef<string | null>(null);
-  activeWorkspaceIdRef.current = bundle?.workspace.id ?? null;
 
-  // Environment & honest execution telemetry
   const [envReport, setEnvReport] = useState<BrowserLocalAiEnvironmentReport | null>(null);
   const [preparingLocalModel, setPreparingLocalModel] = useState(false);
   const [prepareProgress, setPrepareProgress] = useState<number | null>(null);
@@ -192,46 +231,56 @@ export function useRebriefController() {
   const [observations, setObservations] = useState<CapabilityObservationLog[]>([]);
   const [quarantinedCount, setQuarantinedCount] = useState(0);
 
-  // Scoped pending extraction tracking
-  const [activeExtractionsByWorkspace, setActiveExtractionsByWorkspace] = useState<
-    Record<
-      string,
-      {
-        readonly requestId: string;
-        readonly sourceId: string;
-        readonly revisionId: string;
-        readonly progressLabel: string;
-      }
-    >
+  const [extractionsByWorkspace, setExtractionsByWorkspace] = useState<
+    Record<string, ExtractionProgress>
   >({});
   const extractAbortByWorkspaceRef = useRef<Map<string, AbortController>>(new Map());
-
-  // Scoped pending cloud request tracking per workspace
   const cloudAbortByWorkspaceRef = useRef<Map<string, AbortController>>(new Map());
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const updateProjectUi = useCallback(
     (workspaceId: string, updater: (prev: ProjectUiState) => ProjectUiState) => {
       setProjectUiById((prevMap) => {
         const existing = prevMap[workspaceId];
         if (!existing) return prevMap;
-        const updated = updater(existing);
-        return { ...prevMap, [workspaceId]: updated };
+        return { ...prevMap, [workspaceId]: updater(existing) };
       });
     },
     [],
   );
 
-  const ensureProjectUiInitialized = useCallback((loaded: WorkspaceStateBundle) => {
-    setProjectUiById((prevMap) => {
-      if (prevMap[loaded.workspace.id]) {
-        return prevMap;
-      }
-      return {
-        ...prevMap,
-        [loaded.workspace.id]: createInitialProjectUiState(loaded),
-      };
-    });
+  const ensureProjectUi = useCallback((loaded: WorkspaceStateBundle) => {
+    setProjectUiById((prevMap) =>
+      prevMap[loaded.workspace.id]
+        ? prevMap
+        : { ...prevMap, [loaded.workspace.id]: createInitialProjectUiState(loaded) },
+    );
   }, []);
+
+  /** Clears an approval that has not been sent. Called after every material ledger change. */
+  const invalidateUnsentApproval = useCallback(
+    (workspaceId: string, removeSelectedIds: readonly string[] = []) => {
+      updateProjectUi(workspaceId, (prev) => ({
+        ...prev,
+        cloudDraft: {
+          ...prev.cloudDraft,
+          selectedRecordIds:
+            removeSelectedIds.length > 0
+              ? prev.cloudDraft.selectedRecordIds.filter((id) => !removeSelectedIds.includes(id))
+              : prev.cloudDraft.selectedRecordIds,
+          approvedPacket: null,
+        },
+      }));
+    },
+    [updateProjectUi],
+  );
 
   const refreshDiagnosticsAndEnv = useCallback(async () => {
     const [cap, obs, quarantined] = await Promise.all([
@@ -239,82 +288,132 @@ export function useRebriefController() {
       listCapabilityObservations(),
       listQuarantinedLegacyProposals(),
     ]);
+    if (!mountedRef.current) return;
     setEnvReport(cap);
     setObservations(obs);
     setQuarantinedCount(quarantined.length);
   }, []);
 
-  /**
-   * Persists a workspace bundle atomically and updates state ONLY after IndexedDB succeeds.
-   * Never reports "Saved" on a failed write.
-   */
-  const persistWorkspace = useCallback(
-    async (nextBundle: WorkspaceStateBundle): Promise<void> => {
-      setSavingInFlight(true);
-      setStorageError(null);
-      try {
-        await saveWorkspaceBundle(nextBundle);
-        latestBundlesRef.current.set(nextBundle.workspace.id, nextBundle);
-        if (activeWorkspaceIdRef.current === nextBundle.workspace.id) {
-          setBundle(nextBundle);
-        }
-        const allWs = await listWorkspaces();
-        setWorkspaces(allWs);
-        setLastSavedAt(new Date().toISOString());
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setStorageError(msg);
-        throw err;
-      } finally {
-        setSavingInFlight(false);
+  const activate = useCallback(
+    (loaded: WorkspaceStateBundle | null) => {
+      if (!loaded) {
+        activeWorkspaceIdRef.current = null;
+        setBundle(null);
+        return;
       }
+      latestBundlesRef.current.set(loaded.workspace.id, loaded);
+      activeWorkspaceIdRef.current = loaded.workspace.id;
+      setBundle(loaded);
+      ensureProjectUi(loaded);
+    },
+    [ensureProjectUi],
+  );
+
+  /**
+   * The single write path for a project.
+   *
+   * Changes to one project run one at a time. Each starts from the latest saved state, applies
+   * a pure domain function, and persists the result. The interface is only told "saved" after
+   * IndexedDB accepted the write; on failure nothing in memory changes and the error is thrown
+   * to the caller, so a dialog can keep the user's unsaved input on screen.
+   */
+  const commit = useCallback(
+    (
+      workspaceId: string,
+      mutate: (base: WorkspaceStateBundle) => WorkspaceStateBundle | Promise<WorkspaceStateBundle>,
+    ): Promise<WorkspaceStateBundle> => {
+      const previous = commitQueuesRef.current.get(workspaceId) ?? Promise.resolve();
+      const run = previous
+        .catch(() => undefined)
+        .then(async () => {
+          const base =
+            latestBundlesRef.current.get(workspaceId) ?? (await loadWorkspaceBundle(workspaceId));
+          if (!base) {
+            throw new Error('This project no longer exists.');
+          }
+          const mutated = await mutate(base);
+          if (mutated === base) {
+            return base;
+          }
+          const next: WorkspaceStateBundle = {
+            ...mutated,
+            workspace: { ...mutated.workspace, updatedAt: new Date().toISOString() },
+          };
+          setSaveState('saving');
+          try {
+            await saveWorkspaceBundle(next);
+          } catch (err) {
+            setSaveState('error');
+            setStorageError(
+              `Your last change was not saved. ${errorMessage(err)} Nothing was lost on screen; try again.`,
+            );
+            throw err;
+          }
+          latestBundlesRef.current.set(workspaceId, next);
+          if (activeWorkspaceIdRef.current === workspaceId) {
+            setBundle(next);
+          }
+          setWorkspaces((prev) => {
+            const others = prev.filter((w) => w.id !== workspaceId);
+            return [next.workspace, ...others];
+          });
+          setStorageError(null);
+          setSaveState('saved');
+          return next;
+        });
+      commitQueuesRef.current.set(workspaceId, run);
+      return run;
     },
     [],
   );
 
+  const requireActiveWorkspaceId = useCallback((): string => {
+    const id = activeWorkspaceIdRef.current;
+    if (!id) {
+      throw new Error('Open or create a project first.');
+    }
+    return id;
+  }, []);
+
   // Initial load
   useEffect(() => {
-    let mounted = true;
+    let cancelled = false;
     (async () => {
       try {
-        await refreshDiagnosticsAndEnv();
         const existing = await listWorkspaces();
-        if (!mounted) return;
+        if (cancelled) return;
         setWorkspaces(existing);
         if (existing[0]) {
           const loaded = await loadWorkspaceBundle(existing[0].id);
-          if (mounted && loaded) {
-            latestBundlesRef.current.set(loaded.workspace.id, loaded);
-            activeWorkspaceIdRef.current = loaded.workspace.id;
-            setBundle(loaded);
-            ensureProjectUiInitialized(loaded);
+          if (!cancelled && loaded) {
+            activate(loaded);
+            // Returning to a project lands on Review; an empty project lands on Sources.
             setActiveScreen(loaded.sources.length === 0 ? 'sources' : 'review');
           }
-        } else {
-          setActiveScreen('sources');
         }
       } catch (err) {
-        if (mounted) {
-          setStorageError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) {
+          setStorageError(`Local storage could not be opened. ${errorMessage(err)}`);
         }
       } finally {
-        if (mounted) {
+        if (!cancelled) {
           setLoadingStorage(false);
         }
       }
+      void refreshDiagnosticsAndEnv();
     })();
 
-    const handleOnlineChange = () => {
+    const handleConnectivityChange = () => {
       void refreshDiagnosticsAndEnv();
     };
-    window.addEventListener('online', handleOnlineChange);
-    window.addEventListener('offline', handleOnlineChange);
+    window.addEventListener('online', handleConnectivityChange);
+    window.addEventListener('offline', handleConnectivityChange);
     return () => {
-      mounted = false;
-      window.removeEventListener('online', handleOnlineChange);
-      window.removeEventListener('offline', handleOnlineChange);
+      cancelled = true;
+      window.removeEventListener('online', handleConnectivityChange);
+      window.removeEventListener('offline', handleConnectivityChange);
     };
-  }, [ensureProjectUiInitialized, refreshDiagnosticsAndEnv]);
+  }, [activate, refreshDiagnosticsAndEnv]);
 
   const currentProjectUi: ProjectUiState | null = useMemo(() => {
     if (!bundle) return null;
@@ -325,154 +424,179 @@ export function useRebriefController() {
     () => new Map((bundle?.sources ?? []).map((s) => [s.id, s])),
     [bundle?.sources],
   );
-
   const revisionsById = useMemo(
     () => new Map((bundle?.revisions ?? []).map((r) => [r.id, r])),
     [bundle?.revisions],
   );
 
-  // Observed successful local execution flag (strictly distinct from model preparation!)
-  const hasObservedLocalExecution = useMemo(
+  const latestOnDeviceRun = useMemo(
     () =>
-      observations.some(
+      observations.find(
         (o) =>
           o.ok &&
           o.observedInferenceSource === 'ON_DEVICE' &&
           (o.action === 'extract_source_on_device' || o.action === 'test_on_device'),
-      ),
+      ) ?? null,
     [observations],
   );
-
-  const hasObservedCloudExecution = useMemo(
+  const latestCloudRun = useMemo(
     () =>
-      observations.some(
+      observations.find(
         (o) =>
           o.ok &&
           o.observedInferenceSource === 'IN_CLOUD' &&
           (o.action === 'synthesize_cloud_continuation' || o.action === 'test_in_cloud'),
-      ),
+      ) ?? null,
     [observations],
   );
 
-  // Project lifecycle actions
+  const setActorLabel = useCallback((next: string) => {
+    setActorLabelState(next);
+    writeStoredPreference(REVIEWER_NAME_KEY, next);
+  }, []);
+
+  const setChunkCharLimit = useCallback((next: number) => {
+    setChunkCharLimitState(next);
+    writeStoredPreference(CHUNK_LIMIT_KEY, String(next));
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Projects
+  // ---------------------------------------------------------------------------
+
+  const adoptNewWorkspace = useCallback(
+    async (fresh: WorkspaceStateBundle): Promise<WorkspaceStateBundle> => {
+      setSaveState('saving');
+      try {
+        await saveWorkspaceBundle(fresh);
+      } catch (err) {
+        setSaveState('error');
+        setStorageError(`The project could not be created. ${errorMessage(err)}`);
+        throw err;
+      }
+      setWorkspaces((prev) => [fresh.workspace, ...prev.filter((w) => w.id !== fresh.workspace.id)]);
+      setProjectUiById((prev) => ({
+        ...prev,
+        [fresh.workspace.id]: createInitialProjectUiState(fresh),
+      }));
+      activate(fresh);
+      setStorageError(null);
+      setSaveState('saved');
+      return fresh;
+    },
+    [activate],
+  );
+
   const createBlankProject = useCallback(
     async (nameInput?: string, goalInput?: string): Promise<WorkspaceStateBundle> => {
       const ws = createWorkspace({
-        name: nameInput?.trim() || `Project ${workspaces.length + 1}`,
+        name: nameInput?.trim() || 'Untitled project',
         goal: goalInput?.trim() || '',
         isSampleWorkspace: false,
       });
-      const freshBundle: WorkspaceStateBundle = {
+      const fresh = await adoptNewWorkspace({
         workspace: ws,
         sources: [],
         revisions: [],
         records: [],
         snapshots: [],
         cloudProposals: [],
-      };
-      activeWorkspaceIdRef.current = ws.id;
-      await persistWorkspace(freshBundle);
-      setBundle(freshBundle);
-      ensureProjectUiInitialized(freshBundle);
+      });
       setActiveScreen('sources');
-      return freshBundle;
+      return fresh;
     },
-    [ensureProjectUiInitialized, persistWorkspace, workspaces.length],
+    [adoptNewWorkspace],
   );
 
   const loadSampleProject = useCallback(
-    async (preseedReviewedLedger = true) => {
+    async (options?: { includePrewrittenReview?: boolean }) => {
+      const includeReview = Boolean(options?.includePrewrittenReview);
       const sampleBundle = await createSyntheticSampleWorkspaceBundle({
-        preseedReviewedLedger,
+        includePrewrittenReview: includeReview,
       });
-      activeWorkspaceIdRef.current = sampleBundle.workspace.id;
-      await persistWorkspace(sampleBundle);
-      setBundle(sampleBundle);
-      setProjectUiById((prev) => ({
-        ...prev,
-        [sampleBundle.workspace.id]: createInitialProjectUiState(sampleBundle),
-      }));
-      setActiveScreen(preseedReviewedLedger ? 'review' : 'sources');
+      await adoptNewWorkspace(sampleBundle);
+      setActiveScreen(includeReview ? 'review' : 'sources');
       setNotice({
         kind: 'info',
-        message: preseedReviewedLedger
-          ? 'Loaded sample project (TrailBeacon Field Log, Sources A–D).'
-          : 'Loaded sample sources A–D with an empty review list.',
+        message: includeReview
+          ? 'Sample project loaded with a pre-written review. These items were written by hand, not by a model.'
+          : 'Sample project loaded: four fictional notes. Nothing has been reviewed yet.',
       });
     },
-    [persistWorkspace],
+    [adoptNewWorkspace],
   );
+
+  const loadPrewrittenSampleReview = useCallback(async () => {
+    const wsId = requireActiveWorkspaceId();
+    const next = await commit(wsId, (base) => {
+      if (!canLoadPrewrittenSampleReview(base)) {
+        throw new Error(
+          'The pre-written review can only be loaded into an untouched sample project.',
+        );
+      }
+      return { ...base, records: buildPrewrittenSampleReview(base) };
+    });
+    setProjectUiById((prev) => ({ ...prev, [wsId]: createInitialProjectUiState(next) }));
+    setActiveScreen('review');
+    setNotice({
+      kind: 'info',
+      message: 'Loaded the pre-written sample review. These items were written by hand, not by a model.',
+    });
+  }, [commit, requireActiveWorkspaceId]);
 
   const switchWorkspace = useCallback(
     async (workspaceId: string) => {
-      if (!workspaceId || workspaceId === bundle?.workspace.id) return;
-      const loaded = await loadWorkspaceBundle(workspaceId);
+      if (!workspaceId || workspaceId === activeWorkspaceIdRef.current) return;
+      const loaded =
+        latestBundlesRef.current.get(workspaceId) ?? (await loadWorkspaceBundle(workspaceId));
       if (!loaded) return;
-      latestBundlesRef.current.set(loaded.workspace.id, loaded);
-      activeWorkspaceIdRef.current = loaded.workspace.id;
-      setBundle(loaded);
-      ensureProjectUiInitialized(loaded);
-      if (activeScreen !== 'settings') {
-        setActiveScreen(loaded.sources.length === 0 ? 'sources' : 'review');
-      }
+      activate(loaded);
+      setNotice(null);
+      setActiveScreen((screen) =>
+        screen === 'settings' ? screen : loaded.sources.length === 0 ? 'sources' : 'review',
+      );
     },
-    [activeScreen, bundle?.workspace.id, ensureProjectUiInitialized],
+    [activate],
   );
 
   const renameCurrentProject = useCallback(
     async (nextName: string) => {
-      if (!bundle) return;
       const trimmed = nextName.trim();
       if (!trimmed) return;
-      const updatedWs = updateWorkspaceMetadata({
-        workspace: bundle.workspace,
-        name: trimmed,
-      });
-      await persistWorkspace({
-        ...bundle,
-        workspace: updatedWs,
-      });
+      await commit(requireActiveWorkspaceId(), (base) => ({
+        ...base,
+        workspace: updateWorkspaceMetadata({ workspace: base.workspace, name: trimmed }),
+      }));
     },
-    [bundle, persistWorkspace],
+    [commit, requireActiveWorkspaceId],
   );
 
   const updateProjectGoal = useCallback(
     async (nextGoal: string) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const updatedWs = updateWorkspaceMetadata({
-        workspace: bundle.workspace,
-        goal: nextGoal,
-      });
-      await persistWorkspace({
-        ...bundle,
-        workspace: updatedWs,
-      });
-      // Updating project goal invalidates any prior un-dispatched cloud approval if goal was synced
-      updateProjectUi(wsId, (prev) => ({
-        ...prev,
-        cloudDraft: {
-          ...prev.cloudDraft,
-          goalOverride:
-            prev.cloudDraft.goalOverride === bundle.workspace.goal
-              ? updatedWs.goal
-              : prev.cloudDraft.goalOverride,
-          approvedPacket: null,
-        },
-      }));
+      const wsId = requireActiveWorkspaceId();
+      await commit(wsId, (base) =>
+        base.workspace.goal.trim() === nextGoal.trim()
+          ? base
+          : {
+              ...base,
+              workspace: updateWorkspaceMetadata({ workspace: base.workspace, goal: nextGoal }),
+            },
+      );
+      invalidateUnsentApproval(wsId);
     },
-    [bundle, persistWorkspace, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId],
   );
 
   const deleteCurrentProject = useCallback(async () => {
-    if (!bundle) return;
-    const deletedId = bundle.workspace.id;
-    // Cancel any in-flight work belonging to this project
+    const deletedId = activeWorkspaceIdRef.current;
+    if (!deletedId) return;
+    // Work in flight for this project is cancelled, and its late results are discarded because
+    // the project no longer exists when they try to save.
     extractAbortByWorkspaceRef.current.get(deletedId)?.abort();
-    extractAbortByWorkspaceRef.current.delete(deletedId);
     cloudAbortByWorkspaceRef.current.get(deletedId)?.abort();
-    cloudAbortByWorkspaceRef.current.delete(deletedId);
+    await (commitQueuesRef.current.get(deletedId) ?? Promise.resolve()).catch(() => undefined);
     latestBundlesRef.current.delete(deletedId);
+    commitQueuesRef.current.delete(deletedId);
 
     await deleteWorkspaceCompletely(deletedId);
 
@@ -487,20 +611,21 @@ export function useRebriefController() {
     if (remaining[0]) {
       const nextLoaded = await loadWorkspaceBundle(remaining[0].id);
       if (nextLoaded) {
-        latestBundlesRef.current.set(nextLoaded.workspace.id, nextLoaded);
-        activeWorkspaceIdRef.current = nextLoaded.workspace.id;
-        setBundle(nextLoaded);
-        ensureProjectUiInitialized(nextLoaded);
+        activate(nextLoaded);
         setActiveScreen(nextLoaded.sources.length === 0 ? 'sources' : 'review');
+        setNotice({ kind: 'info', message: 'Project deleted from this browser.' });
         return;
       }
     }
-    activeWorkspaceIdRef.current = null;
-    setBundle(null);
+    activate(null);
     setActiveScreen('sources');
-  }, [bundle, ensureProjectUiInitialized]);
+    setNotice({ kind: 'info', message: 'Project deleted from this browser.' });
+  }, [activate]);
 
-  // Source operations
+  // ---------------------------------------------------------------------------
+  // Sources
+  // ---------------------------------------------------------------------------
+
   const importSource = useCallback(
     async (params: {
       title: string;
@@ -510,37 +635,32 @@ export function useRebriefController() {
       fileName: string | null;
       content: string;
     }) => {
-      let targetBundle = bundle;
-      if (!targetBundle) {
-        targetBundle = await createBlankProject('My Handoff Project', '');
+      let wsId = activeWorkspaceIdRef.current;
+      if (!wsId) {
+        const created = await createBlankProject('My project', '');
+        wsId = created.workspace.id;
       }
-      const added = await addSourceWithInitialRevision({
-        workspace: targetBundle.workspace,
-        existingSources: targetBundle.sources,
-        ...params,
+      let addedSourceId = '';
+      let addedTitle = '';
+      await commit(wsId, async (base) => {
+        const added = await addSourceWithInitialRevision({
+          workspace: base.workspace,
+          existingSources: base.sources,
+          ...params,
+        });
+        addedSourceId = added.source.id;
+        addedTitle = added.source.title;
+        return {
+          ...base,
+          sources: [...base.sources, added.source],
+          revisions: [...base.revisions, added.revision],
+        };
       });
-      const next: WorkspaceStateBundle = {
-        ...targetBundle,
-        workspace: {
-          ...targetBundle.workspace,
-          updatedAt: new Date().toISOString(),
-        },
-        sources: [...targetBundle.sources, added.source],
-        revisions: [...targetBundle.revisions, added.revision],
-      };
-      await persistWorkspace(next);
-      updateProjectUi(next.workspace.id, (prev) => ({
-        ...prev,
-        selectedSourceId: added.source.id,
-      }));
+      updateProjectUi(wsId, (prev) => ({ ...prev, selectedSourceId: addedSourceId }));
       setActiveScreen('sources');
-      setNotice({
-        kind: 'success',
-        message: `Added "${added.source.title}" (Revision #1).`,
-      });
-      return added.source;
+      setNotice({ kind: 'success', message: `Added "${addedTitle}".` });
     },
-    [bundle, createBlankProject, persistWorkspace, updateProjectUi],
+    [commit, createBlankProject, updateProjectUi],
   );
 
   const replaceSource = useCallback(
@@ -553,189 +673,195 @@ export function useRebriefController() {
       content: string;
       changeSummary: string | null;
     }) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const replaced = await replaceSourceWithNewRevision({
-        state: bundle,
-        ...params,
+      const wsId = requireActiveWorkspaceId();
+      let invalidated: string[] = [];
+      let revisionNumber = 0;
+      await commit(wsId, async (base) => {
+        const replaced = await replaceSourceWithNewRevision({ state: base, ...params });
+        invalidated = replaced.invalidatedRecordIds;
+        revisionNumber = replaced.newRevision.revisionNumber;
+        return replaced.nextState;
       });
-      await persistWorkspace(replaced.nextState);
 
-      const firstInvalidated = replaced.invalidatedRecordIds[0] ?? null;
       updateProjectUi(wsId, (prev) => ({
         ...prev,
         selectedSourceId: params.sourceId,
-        reviewTab: replaced.invalidatedRecordIds.length > 0 ? 'needs_review' : prev.reviewTab,
-        selectedRecordId: firstInvalidated ?? prev.selectedRecordId,
-        // Changing source invalidates any un-sent cloud approval
-        cloudDraft: {
-          ...prev.cloudDraft,
-          approvedPacket: null,
-        },
+        reviewTab: invalidated.length > 0 ? 'needs_review' : prev.reviewTab,
+        selectedRecordId: invalidated[0] ?? prev.selectedRecordId,
+        comparison: null,
       }));
-      if (replaced.invalidatedRecordIds.length > 0) {
+      invalidateUnsentApproval(wsId, invalidated);
+      if (invalidated.length > 0) {
         setActiveScreen('review');
       }
       setNotice({
-        kind: 'warning',
+        kind: invalidated.length > 0 ? 'warning' : 'success',
         message:
-          replaced.invalidatedRecordIds.length > 0
-            ? `Saved Revision #${replaced.newRevision.revisionNumber}. ${replaced.invalidatedRecordIds.length} item${replaced.invalidatedRecordIds.length === 1 ? '' : 's'} moved to Needs review.`
-            : `Saved Revision #${replaced.newRevision.revisionNumber}.`,
+          invalidated.length > 0
+            ? `Saved revision ${revisionNumber}. ${invalidated.length} item${invalidated.length === 1 ? ' that cites' : 's that cite'} this source now ${invalidated.length === 1 ? 'needs' : 'need'} review.`
+            : `Saved revision ${revisionNumber}.`,
       });
     },
-    [bundle, persistWorkspace, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId, updateProjectUi],
   );
 
   const deleteSource = useCallback(
     async (sourceId: string) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const next = deleteSourceConservatively({
-        state: bundle,
-        sourceId,
+      const wsId = requireActiveWorkspaceId();
+      let affected: string[] = [];
+      const next = await commit(wsId, (base) => {
+        const after = deleteSourceConservatively({ state: base, sourceId });
+        affected = after.records
+          .filter((r) => r.sourceId === sourceId && r.staleReason === 'source_deleted')
+          .map((r) => r.id);
+        return after;
       });
-      await persistWorkspace(next);
-      const nextActiveSource =
-        next.sources.find((s) => s.status === 'active')?.id ?? null;
-      const hasNeedsReview = next.records.some((r) => r.lifecycleState === 'needs_review');
       updateProjectUi(wsId, (prev) => ({
         ...prev,
         selectedSourceId:
-          prev.selectedSourceId === sourceId ? nextActiveSource : prev.selectedSourceId,
-        reviewTab: hasNeedsReview ? 'needs_review' : prev.reviewTab,
-        cloudDraft: {
-          ...prev.cloudDraft,
-          approvedPacket: null,
-        },
+          prev.selectedSourceId === sourceId
+            ? (next.sources.find((s) => s.status === 'active')?.id ?? sourceId)
+            : prev.selectedSourceId,
+        reviewTab: affected.length > 0 ? 'needs_review' : prev.reviewTab,
+        selectedRecordId: affected[0] ?? prev.selectedRecordId,
+        comparison: null,
       }));
+      invalidateUnsentApproval(wsId, affected);
       setNotice({
-        kind: 'warning',
-        message: 'Source marked deleted. Dependent items moved to Needs review.',
+        kind: affected.length > 0 ? 'warning' : 'info',
+        message:
+          affected.length > 0
+            ? `Source deleted. ${affected.length} item${affected.length === 1 ? ' that cited it needs' : 's that cited it need'} review.`
+            : 'Source deleted.',
       });
     },
-    [bundle, persistWorkspace, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId, updateProjectUi],
   );
 
-  const extractSuggestionsFromSource = useCallback(
-    async (sourceId: string) => {
-      if (!bundle) return;
-      const originWorkspaceId = bundle.workspace.id;
-      if (activeExtractionsByWorkspace[originWorkspaceId]) {
-        return; // Prevent duplicate concurrent submission in same project
+  /**
+   * Runs on-device extraction over one or more sources, one after another.
+   * The job belongs to the project it was started in: results are saved into that project even
+   * if another project is open when they arrive, and are discarded if the source changed.
+   */
+  const extractSuggestions = useCallback(
+    async (requestedSourceIds: readonly string[]) => {
+      const originWorkspaceId = activeWorkspaceIdRef.current;
+      if (!originWorkspaceId) return;
+      if (extractAbortByWorkspaceRef.current.has(originWorkspaceId)) {
+        return; // one extraction job per project at a time
       }
-      const source = bundle.sources.find((s) => s.id === sourceId);
-      if (!source || source.status !== 'active') return;
-      const revision = bundle.revisions.find((r) => r.id === source.currentRevisionId);
-      if (!revision) return;
+      const startBundle = latestBundlesRef.current.get(originWorkspaceId);
+      if (!startBundle) return;
+
+      const targets = requestedSourceIds
+        .map((id) => startBundle.sources.find((s) => s.id === id))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s && s.status === 'active'));
+      if (targets.length === 0) return;
 
       const requestId = createStableId('extreq');
       const controller = new AbortController();
       extractAbortByWorkspaceRef.current.set(originWorkspaceId, controller);
-      setActiveExtractionsByWorkspace((prev) => ({
-        ...prev,
-        [originWorkspaceId]: {
-          requestId,
-          sourceId,
-          revisionId: revision.id,
-          progressLabel: 'Preparing chunks…',
-        },
-      }));
       const onlineAtStart = navigator.onLine;
-      const testAdapter = getOptionalSyntheticTestAdapter();
+      const usingInjectedRunner = Boolean(depsRef.current.onDeviceRunner);
+
+      const outcome: {
+        totalAdded: number;
+        sourcesDone: number;
+        firstAddedRecordId: string | null;
+        failure: { message: string; cancelled: boolean } | null;
+      } = { totalAdded: 0, sourcesDone: 0, firstAddedRecordId: null, failure: null };
+
+      const setProgress = (index: number, sourceId: string, chunkLabel: string) => {
+        setExtractionsByWorkspace((prev) => ({
+          ...prev,
+          [originWorkspaceId]: {
+            requestId,
+            sourceIds: targets.map((t) => t.id),
+            currentIndex: index,
+            currentSourceId: sourceId,
+            chunkLabel,
+          },
+        }));
+      };
 
       try {
-        const report = await extractCandidatesOnDevice({
-          workspaceId: originWorkspaceId,
-          source,
-          revision,
-          existingRecords: bundle.records,
-          chunkCharLimit,
-          signal: controller.signal,
-          runner: testAdapter?.onDeviceRunner,
-          onChunkProgress: (done, total) => {
-            setActiveExtractionsByWorkspace((prev) => {
-              const cur = prev[originWorkspaceId];
-              if (!cur || cur.requestId !== requestId) return prev;
-              return {
-                ...prev,
-                [originWorkspaceId]: {
-                  ...cur,
-                  progressLabel: `Chunk ${done} of ${total}`,
-                },
-              };
-            });
-          },
-          isRevisionStillCurrent: () => {
-            const liveOrigin = latestBundlesRef.current.get(originWorkspaceId);
-            if (!liveOrigin) return false;
-            const liveSrc = liveOrigin.sources.find((s) => s.id === sourceId);
-            return Boolean(
-              liveSrc &&
-                liveSrc.status === 'active' &&
-                liveSrc.currentRevisionId === revision.id,
-            );
-          },
-        });
+        for (let i = 0; i < targets.length; i += 1) {
+          const sourceId = targets[i]!.id;
+          const live = latestBundlesRef.current.get(originWorkspaceId);
+          const source = live?.sources.find((s) => s.id === sourceId);
+          const revision = source
+            ? live?.revisions.find((r) => r.id === source.currentRevisionId)
+            : undefined;
+          if (!live || !source || source.status !== 'active' || !revision) {
+            continue;
+          }
+          setProgress(i, sourceId, 'Starting');
 
-        // Reload fresh origin workspace state so we never clobber concurrent user edits or leak into another project
-        const latestOrigin =
-          latestBundlesRef.current.get(originWorkspaceId) ??
-          (await loadWorkspaceBundle(originWorkspaceId));
-        if (!latestOrigin) return;
+          const isStillCurrent = () => {
+            const now = latestBundlesRef.current.get(originWorkspaceId);
+            const src = now?.sources.find((s) => s.id === sourceId);
+            return Boolean(src && src.status === 'active' && src.currentRevisionId === revision.id);
+          };
 
-        const liveSrc = latestOrigin.sources.find((s) => s.id === sourceId);
-        if (!liveSrc || liveSrc.status !== 'active' || liveSrc.currentRevisionId !== revision.id) {
-          return;
-        }
-
-        const updatedOrigin: WorkspaceStateBundle = {
-          ...latestOrigin,
-          records: [...latestOrigin.records, ...report.extractedRecords],
-        };
-        await persistWorkspace(updatedOrigin);
-
-        // Only record real hardware observation when not using synthetic test adapter
-        if (!testAdapter?.onDeviceRunner) {
-          await recordCapabilityObservation({
-            id: createStableId('obs'),
-            recordedAt: new Date().toISOString(),
-            action: 'extract_source_on_device',
-            requestedMode: 'ONLY_ON_DEVICE',
-            observedInferenceSource: 'ON_DEVICE',
-            rawSdkInferenceSource: report.rawSdkInferenceSource,
-            observedCloudEgressCount: report.egress.cloudModelRequestsObserved,
-            ok: true,
-            latencyMs: report.latencyMs,
-            onlineAtStart,
-            detail: `Processed on this device (${report.rawSdkInferenceSource}): ${report.extractedRecords.length} suggestion(s) across ${report.chunksProcessed} chunk(s).`,
+          const report = await extractCandidatesOnDevice({
+            workspaceId: originWorkspaceId,
+            source,
+            revision,
+            existingRecords: live.records,
+            chunkCharLimit: chunkCharLimitRef.current,
+            signal: controller.signal,
+            runner: depsRef.current.onDeviceRunner,
+            onChunkProgress: (done, total) =>
+              setProgress(i, sourceId, total > 1 ? `part ${done} of ${total}` : 'Finishing'),
+            isRevisionStillCurrent: isStillCurrent,
           });
-        }
-        await refreshDiagnosticsAndEnv();
 
-        if (report.extractedRecords.length > 0) {
-          updateProjectUi(originWorkspaceId, (prev) => ({
-            ...prev,
-            reviewTab: 'needs_review',
-            selectedRecordId: report.extractedRecords[0]!.id,
-          }));
-          if (activeWorkspaceIdRef.current === originWorkspaceId) {
-            setActiveScreen('review');
+          let addedHere = 0;
+          await commit(originWorkspaceId, (base) => {
+            const src = base.sources.find((s) => s.id === sourceId);
+            if (!src || src.status !== 'active' || src.currentRevisionId !== revision.id) {
+              return base; // the source moved on while the model was working: discard
+            }
+            const known = new Set(
+              base.records
+                .filter((r) => r.sourceRevisionId === revision.id)
+                .map((r) => `${r.type}::${r.statement.toLowerCase()}`),
+            );
+            const fresh = report.extractedRecords.filter(
+              (r) => !known.has(`${r.type}::${r.statement.toLowerCase()}`),
+            );
+            addedHere = fresh.length;
+            if (fresh.length === 0) return base;
+            if (!outcome.firstAddedRecordId) outcome.firstAddedRecordId = fresh[0]!.id;
+            return { ...base, records: [...base.records, ...fresh] };
+          });
+          outcome.totalAdded += addedHere;
+          outcome.sourcesDone += 1;
+
+          if (!usingInjectedRunner) {
+            await recordCapabilityObservation({
+              id: createStableId('obs'),
+              recordedAt: new Date().toISOString(),
+              action: 'extract_source_on_device',
+              requestedMode: 'ONLY_ON_DEVICE',
+              observedInferenceSource: 'ON_DEVICE',
+              rawSdkInferenceSource: report.rawSdkInferenceSource,
+              observedCloudEgressCount: report.egress.supported
+                ? report.egress.cloudModelRequestsObserved
+                : undefined,
+              ok: true,
+              latencyMs: report.latencyMs,
+              onlineAtStart,
+              detail: `${report.extractedRecords.length} suggestion(s) from ${report.chunksProcessed} part(s); ${report.rejectedCandidateCount} candidate(s) rejected by validation.`,
+            });
           }
         }
-
-        if (activeWorkspaceIdRef.current === originWorkspaceId) {
-          setNotice({
-            kind: report.extractedRecords.length > 0 ? 'success' : 'info',
-            message:
-              report.extractedRecords.length > 0
-                ? `${testAdapter?.onDeviceRunner ? '[Synthetic Test Adapter] ' : 'Processed on this device: '}Added ${report.extractedRecords.length} suggested item${report.extractedRecords.length === 1 ? '' : 's'} for review.`
-                : 'No new items were found in this source. You can add items manually at any time.',
-          });
-        }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!testAdapter?.onDeviceRunner) {
+        const cancelled =
+          controller.signal.aborted ||
+          (err instanceof ClassifiedAiError && err.category === 'ABORTED');
+        outcome.failure = { message: errorMessage(err), cancelled };
+        if (!usingInjectedRunner && !cancelled) {
           await recordCapabilityObservation({
             id: createStableId('obs'),
             recordedAt: new Date().toISOString(),
@@ -746,33 +872,61 @@ export function useRebriefController() {
             ok: false,
             latencyMs: 0,
             onlineAtStart,
-            detail: msg,
-          });
-          await refreshDiagnosticsAndEnv();
-        }
-        if (activeWorkspaceIdRef.current === originWorkspaceId) {
-          setNotice({
-            kind: msg.toLowerCase().includes('cancel') ? 'info' : 'error',
-            message: msg,
+            detail:
+              err instanceof ClassifiedAiError ? `${err.category}: ${err.message}` : 'Unclassified error.',
           });
         }
       } finally {
         extractAbortByWorkspaceRef.current.delete(originWorkspaceId);
-        setActiveExtractionsByWorkspace((prev) => {
+        setExtractionsByWorkspace((prev) => {
           const copy = { ...prev };
           delete copy[originWorkspaceId];
           return copy;
         });
       }
+
+      void refreshDiagnosticsAndEnv();
+
+      const { totalAdded, sourcesDone, failure } = outcome;
+      if (totalAdded > 0 && outcome.firstAddedRecordId) {
+        const firstId: string = outcome.firstAddedRecordId;
+        updateProjectUi(originWorkspaceId, (prev) => ({
+          ...prev,
+          reviewTab: 'needs_review',
+          selectedRecordId: firstId,
+        }));
+      }
+
+      if (activeWorkspaceIdRef.current !== originWorkspaceId) {
+        return;
+      }
+      const prefix = usingInjectedRunner ? '' : 'Processed on this device. ';
+      if (failure) {
+        const added =
+          totalAdded > 0
+            ? ` ${totalAdded} suggestion${totalAdded === 1 ? ' was' : 's were'} added before it stopped.`
+            : '';
+        setNotice({
+          kind: failure.cancelled ? 'info' : 'error',
+          message: failure.cancelled ? `Extraction cancelled.${added}` : `${failure.message}${added}`,
+        });
+        if (totalAdded > 0) setActiveScreen('review');
+        return;
+      }
+      if (totalAdded > 0) {
+        setActiveScreen('review');
+        setNotice({
+          kind: 'success',
+          message: `${prefix}${totalAdded} suggestion${totalAdded === 1 ? '' : 's'} from ${sourcesDone} source${sourcesDone === 1 ? '' : 's'} added for your review. Nothing is confirmed until you confirm it.`,
+        });
+      } else {
+        setNotice({
+          kind: 'info',
+          message: `${prefix}No new suggestions were found. You can add items manually.`,
+        });
+      }
     },
-    [
-      activeExtractionsByWorkspace,
-      bundle,
-      chunkCharLimit,
-      persistWorkspace,
-      refreshDiagnosticsAndEnv,
-      updateProjectUi,
-    ],
+    [commit, refreshDiagnosticsAndEnv, updateProjectUi],
   );
 
   const cancelSourceExtraction = useCallback((workspaceId?: string) => {
@@ -781,315 +935,285 @@ export function useRebriefController() {
     extractAbortByWorkspaceRef.current.get(targetId)?.abort();
   }, []);
 
-  // Review & Ledger operations
+  // ---------------------------------------------------------------------------
+  // Review
+  // ---------------------------------------------------------------------------
+
+  const nextQueuedAfter = (
+    records: readonly EvidenceRecord[],
+    before: readonly EvidenceRecord[],
+    recordId: string,
+  ): string | null => {
+    const queueBefore = [
+      ...before.filter((r) => r.lifecycleState === 'needs_review'),
+      ...before.filter((r) => r.lifecycleState === 'proposed'),
+    ];
+    const idx = queueBefore.findIndex((r) => r.id === recordId);
+    const stillQueued = new Set(records.filter(isQueued).map((r) => r.id));
+    const ordered = [...queueBefore.slice(idx + 1), ...queueBefore.slice(0, Math.max(idx, 0))];
+    return ordered.find((r) => r.id !== recordId && stillQueued.has(r.id))?.id ?? null;
+  };
+
   const confirmRecord = useCallback(
     async (params: {
       recordId: string;
+      editedType?: EvidenceRecordType;
       editedStatement?: string;
       editedRationale?: string | null;
       editedQuotation?: string;
       rebindSourceId?: string;
       advanceSelection?: boolean;
     }) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const rec = bundle.records.find((r) => r.id === params.recordId);
-      if (!rec) return;
-
-      const targetSourceId = params.rebindSourceId ?? rec.sourceId;
-      const targetSource = sourcesById.get(targetSourceId);
-      const targetRev = targetSource
-        ? revisionsById.get(targetSource.currentRevisionId)
-        : undefined;
-      if (!targetSource || !targetRev) {
-        throw new Error(
-          'Supporting source is deleted or missing. Attach an active source passage or reject this item.',
-        );
-      }
-
-      const updated = acceptEvidenceRecord({
-        record: rec,
-        actorLabel,
-        editedStatement: params.editedStatement,
-        editedRationale: params.editedRationale,
-        editedQuotation: params.editedQuotation,
-        sourceForValidation: targetSource,
-        revisionForValidation: targetRev,
+      const wsId = requireActiveWorkspaceId();
+      let before: readonly EvidenceRecord[] = [];
+      const next = await commit(wsId, (base) => {
+        const rec = base.records.find((r) => r.id === params.recordId);
+        if (!rec) throw new Error('This item no longer exists.');
+        const source = base.sources.find((s) => s.id === (params.rebindSourceId ?? rec.sourceId));
+        const revision = source
+          ? base.revisions.find((r) => r.id === source.currentRevisionId)
+          : undefined;
+        before = base.records;
+        const updated = acceptEvidenceRecord({
+          record: rec,
+          actorLabel: actorLabelRef.current,
+          editedType: params.editedType,
+          editedStatement: params.editedStatement,
+          editedRationale: params.editedRationale,
+          editedQuotation: params.editedQuotation,
+          source,
+          revision,
+        });
+        return { ...base, records: base.records.map((r) => (r.id === rec.id ? updated : r)) };
       });
 
-      const nextRecords = bundle.records.map((r) => (r.id === rec.id ? updated : r));
-      await persistWorkspace({
-        ...bundle,
-        records: nextRecords,
-      });
-
-      // Preserve sensible selection: if user was in Needs review and item moved to Confirmed,
-      // select the next item in Needs review if one exists, otherwise keep the confirmed item selected.
       updateProjectUi(wsId, (prev) => {
-        let nextSelected = rec.id;
+        let nextSelected = params.recordId;
         if (params.advanceSelection && prev.reviewTab === 'needs_review') {
-          const remainingQueue = nextRecords.filter(
-            (r) =>
-              r.id !== rec.id &&
-              (r.lifecycleState === 'needs_review' || r.lifecycleState === 'proposed'),
-          );
-          if (remainingQueue[0]) {
-            nextSelected = remainingQueue[0].id;
-          }
+          nextSelected = nextQueuedAfter(next.records, before, params.recordId) ?? params.recordId;
         }
-        return {
-          ...prev,
-          selectedRecordId: nextSelected,
-          cloudDraft: {
-            ...prev.cloudDraft,
-            approvedPacket: null,
-          },
-        };
+        return { ...prev, selectedRecordId: nextSelected };
       });
+      invalidateUnsentApproval(wsId);
     },
-    [actorLabel, bundle, persistWorkspace, revisionsById, sourcesById, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId, updateProjectUi],
   );
 
-  const editRecord = useCallback(
+  const saveRecordDraft = useCallback(
     async (params: {
       recordId: string;
+      type?: EvidenceRecordType;
       statement: string;
       rationale: string | null;
       quotation: string;
-      confirmAsWell: boolean;
-      rebindSourceId?: string;
     }) => {
-      if (!bundle) return;
-      if (params.confirmAsWell) {
-        await confirmRecord({
-          recordId: params.recordId,
-          editedStatement: params.statement,
-          editedRationale: params.rationale,
-          editedQuotation: params.quotation,
-          rebindSourceId: params.rebindSourceId,
+      const wsId = requireActiveWorkspaceId();
+      await commit(wsId, (base) => {
+        const rec = base.records.find((r) => r.id === params.recordId);
+        if (!rec) throw new Error('This item no longer exists.');
+        const source = base.sources.find((s) => s.id === rec.sourceId);
+        const revision = base.revisions.find((r) => r.id === rec.sourceRevisionId);
+        const updated = editRecordWithoutConfirming({
+          record: rec,
+          type: params.type,
+          statement: params.statement,
+          rationale: params.rationale,
+          quotation: params.quotation,
+          source,
+          revision,
         });
-        return;
-      }
-      const rec = bundle.records.find((r) => r.id === params.recordId);
-      if (!rec) return;
-      const rev = revisionsById.get(rec.sourceRevisionId);
-      if (!rev) {
-        throw new Error('Missing supporting revision for record.');
-      }
-      const updated = editRecordWithoutConfirming({
-        record: rec,
-        statement: params.statement,
-        rationale: params.rationale,
-        quotation: params.quotation,
-        revision: rev,
+        return { ...base, records: base.records.map((r) => (r.id === rec.id ? updated : r)) };
       });
-      await persistWorkspace({
-        ...bundle,
-        records: bundle.records.map((r) => (r.id === rec.id ? updated : r)),
-      });
-      updateProjectUi(bundle.workspace.id, (prev) => ({
-        ...prev,
-        cloudDraft: { ...prev.cloudDraft, approvedPacket: null },
-      }));
+      invalidateUnsentApproval(wsId);
     },
-    [bundle, confirmRecord, persistWorkspace, revisionsById, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId],
   );
 
   const transitionRecord = useCallback(
-    async (
-      recordId: string,
-      targetState: 'rejected' | 'unresolved' | 'proposed',
-    ) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const rec = bundle.records.find((r) => r.id === recordId);
-      if (!rec) return;
-
-      const updated = transitionRecordLifecycle({
-        record: rec,
-        targetState,
-      });
-      const nextRecords = bundle.records.map((r) => (r.id === recordId ? updated : r));
-      await persistWorkspace({
-        ...bundle,
-        records: nextRecords,
+    async (recordId: string, targetState: 'rejected' | 'unresolved' | 'proposed') => {
+      const wsId = requireActiveWorkspaceId();
+      let before: readonly EvidenceRecord[] = [];
+      const next = await commit(wsId, (base) => {
+        const rec = base.records.find((r) => r.id === recordId);
+        if (!rec) throw new Error('This item no longer exists.');
+        const source = base.sources.find((s) => s.id === rec.sourceId);
+        const revision = source
+          ? base.revisions.find((r) => r.id === source.currentRevisionId)
+          : undefined;
+        before = base.records;
+        const updated =
+          rec.lifecycleState === 'rejected' && targetState === 'proposed'
+            ? restoreRejectedRecord({ record: rec, source, revision })
+            : transitionRecordLifecycle({ record: rec, targetState, source, revision });
+        return { ...base, records: base.records.map((r) => (r.id === recordId ? updated : r)) };
       });
 
       updateProjectUi(wsId, (prev) => {
         let nextSelected = prev.selectedRecordId;
         if (prev.selectedRecordId === recordId && prev.reviewTab === 'needs_review') {
-          const remaining = nextRecords.filter(
-            (r) =>
-              r.id !== recordId &&
-              (r.lifecycleState === 'needs_review' || r.lifecycleState === 'proposed'),
-          );
-          nextSelected = remaining[0]?.id ?? recordId;
+          nextSelected = nextQueuedAfter(next.records, before, recordId) ?? recordId;
         }
-        // Remove from cloud selection if no longer accepted, WITHOUT auto-selecting unrelated items
-        const filteredSelectedCloudIds = prev.cloudDraft.selectedRecordIds.filter(
-          (id) => id !== recordId,
-        );
-        return {
-          ...prev,
-          selectedRecordId: nextSelected,
-          cloudDraft: {
-            ...prev.cloudDraft,
-            selectedRecordIds: filteredSelectedCloudIds,
-            approvedPacket: null,
-          },
-        };
+        return { ...prev, selectedRecordId: nextSelected };
       });
+      invalidateUnsentApproval(wsId, [recordId]);
     },
-    [bundle, persistWorkspace, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId, updateProjectUi],
   );
 
+  /**
+   * Comparison outcome "replace": the replacement becomes the confirmed item and the other one
+   * moves to history as superseded. Both records are named explicitly by the caller.
+   */
   const supersedeRecord = useCallback(
     async (params: { priorRecordId: string; replacementRecordId: string }) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const nextRecords = supersedePriorRecord({
-        records: bundle.records,
-        priorRecordId: params.priorRecordId,
-        replacementRecordId: params.replacementRecordId,
-        actorLabel,
-        sources: bundle.sources,
-        revisions: bundle.revisions,
-      });
-      await persistWorkspace({
-        ...bundle,
-        records: nextRecords,
-      });
+      const wsId = requireActiveWorkspaceId();
+      await commit(wsId, (base) => ({
+        ...base,
+        records: supersedePriorRecord({
+          records: base.records,
+          priorRecordId: params.priorRecordId,
+          replacementRecordId: params.replacementRecordId,
+          actorLabel: actorLabelRef.current,
+          sources: base.sources,
+          revisions: base.revisions,
+        }),
+      }));
       updateProjectUi(wsId, (prev) => ({
         ...prev,
+        reviewTab: 'current',
         selectedRecordId: params.replacementRecordId,
         comparison: null,
-        cloudDraft: {
-          ...prev.cloudDraft,
-          selectedRecordIds: prev.cloudDraft.selectedRecordIds.filter(
-            (id) => id !== params.priorRecordId,
-          ),
-          approvedPacket: null,
-        },
       }));
+      invalidateUnsentApproval(wsId, [params.priorRecordId]);
       setNotice({
         kind: 'success',
-        message: 'Confirmed replacement decision and moved prior record to History as Superseded.',
+        message: 'Replacement confirmed. The earlier item moved to History as superseded.',
       });
     },
-    [actorLabel, bundle, persistWorkspace, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId, updateProjectUi],
   );
 
-  const resolveComparisonKeepOneRejectOther = useCallback(
-    async (params: { keepRecordId: string; rejectRecordId: string }) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const keepRec = bundle.records.find((r) => r.id === params.keepRecordId);
-      const rejectRec = bundle.records.find((r) => r.id === params.rejectRecordId);
-      if (!keepRec || !rejectRec) return;
+  /**
+   * Comparison outcome "keep": one item stays (or becomes) the confirmed one. The other is
+   * either carried forward as an open question or rejected, as the user chose.
+   */
+  const keepRecordInComparison = useCallback(
+    async (params: {
+      keepRecordId: string;
+      otherRecordId: string;
+      otherOutcome: 'open_question' | 'reject';
+    }) => {
+      const wsId = requireActiveWorkspaceId();
+      await commit(wsId, (base) => {
+        const keep = base.records.find((r) => r.id === params.keepRecordId);
+        const other = base.records.find((r) => r.id === params.otherRecordId);
+        if (!keep || !other) throw new Error('One of these items no longer exists.');
+        const sourceOf = (rec: EvidenceRecord) => base.sources.find((s) => s.id === rec.sourceId);
+        const currentRevOf = (rec: EvidenceRecord) => {
+          const src = sourceOf(rec);
+          return src ? base.revisions.find((r) => r.id === src.currentRevisionId) : undefined;
+        };
 
-      let updatedKeep = keepRec;
-      if (keepRec.lifecycleState !== 'accepted') {
-        const keepSrc = sourcesById.get(keepRec.sourceId);
-        const keepRev = keepSrc ? revisionsById.get(keepSrc.currentRevisionId) : undefined;
-        updatedKeep = acceptEvidenceRecord({
-          record: keepRec,
-          actorLabel,
-          sourceForValidation: keepSrc,
-          revisionForValidation: keepRev!,
-        });
-      }
-      const updatedReject = transitionRecordLifecycle({
-        record: rejectRec,
-        targetState: 'rejected',
-      });
+        const updatedKeep =
+          keep.lifecycleState === 'accepted' &&
+          isRecordBackingEligible(
+            keep,
+            new Map(base.sources.map((s) => [s.id, s])),
+            new Map(base.revisions.map((r) => [r.id, r])),
+          )
+            ? keep
+            : acceptEvidenceRecord({
+                record: keep,
+                actorLabel: actorLabelRef.current,
+                source: sourceOf(keep),
+                revision: currentRevOf(keep),
+              });
 
-      const nextRecords = bundle.records.map((r) => {
-        if (r.id === updatedKeep.id) return updatedKeep;
-        if (r.id === updatedReject.id) return updatedReject;
-        return r;
-      });
-      await persistWorkspace({
-        ...bundle,
-        records: nextRecords,
+        const updatedOther =
+          params.otherOutcome === 'reject'
+            ? transitionRecordLifecycle({ record: other, targetState: 'rejected' })
+            : other.lifecycleState === 'unresolved'
+              ? other
+              : transitionRecordLifecycle({
+                  record: other,
+                  targetState: 'unresolved',
+                  source: sourceOf(other),
+                  revision: currentRevOf(other),
+                });
+
+        const replaced = base.records.map((r) =>
+          r.id === updatedKeep.id ? updatedKeep : r.id === updatedOther.id ? updatedOther : r,
+        );
+        return {
+          ...base,
+          records: unlinkSuggestedConflict({
+            records: replaced,
+            recordAId: params.keepRecordId,
+            recordBId: params.otherRecordId,
+          }),
+        };
       });
       updateProjectUi(wsId, (prev) => ({
         ...prev,
-        selectedRecordId: updatedKeep.id,
+        reviewTab: 'current',
+        selectedRecordId: params.keepRecordId,
         comparison: null,
-        cloudDraft: {
-          ...prev.cloudDraft,
-          selectedRecordIds: prev.cloudDraft.selectedRecordIds.filter(
-            (id) => id !== updatedReject.id,
-          ),
-          approvedPacket: null,
-        },
       }));
+      invalidateUnsentApproval(wsId, [params.otherRecordId]);
       setNotice({
         kind: 'success',
-        message: 'Kept confirmed item and moved the conflicting suggestion to Rejected.',
+        message:
+          params.otherOutcome === 'reject'
+            ? 'Kept the current decision. The other item was rejected and moved to History.'
+            : 'Kept the current decision. The other item is carried forward as an open question.',
       });
     },
-    [actorLabel, bundle, persistWorkspace, revisionsById, sourcesById, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId, updateProjectUi],
   );
 
-  const resolveComparisonLeaveUnresolved = useCallback(
+  /** Comparison outcome "decide later": the pair is linked and nothing else changes. */
+  const linkRecordsForLater = useCallback(
     async (params: { recordAId: string; recordBId: string }) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      let nextRecords = linkSuggestedConflict({
-        records: bundle.records,
-        recordAId: params.recordAId,
-        recordBId: params.recordBId,
+      const wsId = requireActiveWorkspaceId();
+      await commit(wsId, (base) => {
+        const a = base.records.find((r) => r.id === params.recordAId);
+        if (a?.conflictWithIds.includes(params.recordBId)) return base;
+        return {
+          ...base,
+          records: linkSuggestedConflict({
+            records: base.records,
+            recordAId: params.recordAId,
+            recordBId: params.recordBId,
+          }),
+        };
       });
-      // Any proposed item in the pair moves to explicit 'unresolved' while keeping any confirmed decision confirmed
-      nextRecords = nextRecords.map((r) => {
-        if (
-          (r.id === params.recordAId || r.id === params.recordBId) &&
-          r.lifecycleState === 'proposed'
-        ) {
-          return transitionRecordLifecycle({ record: r, targetState: 'unresolved' });
-        }
-        return r;
-      });
-      await persistWorkspace({
-        ...bundle,
-        records: nextRecords,
-      });
-      updateProjectUi(wsId, (prev) => ({
-        ...prev,
-        comparison: null,
-        cloudDraft: { ...prev.cloudDraft, approvedPacket: null },
-      }));
+      updateProjectUi(wsId, (prev) => ({ ...prev, comparison: null }));
       setNotice({
         kind: 'info',
-        message: 'Linked both items and kept the open question in Unresolved.',
+        message: 'No decision made. The two items stay linked so you can compare them again.',
       });
     },
-    [bundle, persistWorkspace, updateProjectUi],
+    [commit, requireActiveWorkspaceId, updateProjectUi],
   );
 
   const setTaskCompletion = useCallback(
     async (recordId: string, status: TaskCompletionState, note?: string | null) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const rec = bundle.records.find((r) => r.id === recordId);
-      if (!rec) return;
-      const updated = setTaskCompletionByUser({
-        record: rec,
-        taskStatus: status,
-        actorLabel,
-        note,
+      const wsId = requireActiveWorkspaceId();
+      await commit(wsId, (base) => {
+        const rec = base.records.find((r) => r.id === recordId);
+        if (!rec) throw new Error('This item no longer exists.');
+        if (rec.taskStatus === status) return base;
+        const updated = setTaskCompletionByUser({
+          record: rec,
+          taskStatus: status,
+          actorLabel: actorLabelRef.current,
+          note,
+        });
+        return { ...base, records: base.records.map((r) => (r.id === recordId ? updated : r)) };
       });
-      await persistWorkspace({
-        ...bundle,
-        records: bundle.records.map((r) => (r.id === recordId ? updated : r)),
-      });
-      updateProjectUi(wsId, (prev) => ({
-        ...prev,
-        cloudDraft: { ...prev.cloudDraft, approvedPacket: null },
-      }));
+      invalidateUnsentApproval(wsId);
     },
-    [actorLabel, bundle, persistWorkspace, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId],
   );
 
   const createManualItem = useCallback(
@@ -1102,124 +1226,119 @@ export function useRebriefController() {
       taskStatus: TaskCompletionState;
       confirmImmediately: boolean;
     }) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const src = sourcesById.get(params.sourceId);
-      const rev = src ? revisionsById.get(src.currentRevisionId) : undefined;
-      if (!src || !rev) {
-        throw new Error('Select an active source before creating an item.');
-      }
-      const created = createManualRecord({
-        workspaceId: wsId,
-        type: params.type,
-        statement: params.statement,
-        rationale: params.rationale,
-        source: src,
-        revision: rev,
-        quotation: params.quotation,
-        taskStatus: params.taskStatus,
-        acceptImmediatelyByActor: params.confirmImmediately ? actorLabel : null,
-      });
-      await persistWorkspace({
-        ...bundle,
-        records: [...bundle.records, created],
+      const wsId = requireActiveWorkspaceId();
+      let createdId = '';
+      await commit(wsId, (base) => {
+        const src = base.sources.find((s) => s.id === params.sourceId);
+        const rev = src ? base.revisions.find((r) => r.id === src.currentRevisionId) : undefined;
+        if (!src || !rev) {
+          throw new Error('Choose an active source for this item.');
+        }
+        const created = createManualRecord({
+          workspaceId: wsId,
+          type: params.type,
+          statement: params.statement,
+          rationale: params.rationale,
+          source: src,
+          revision: rev,
+          quotation: params.quotation,
+          taskStatus: params.taskStatus,
+          acceptImmediatelyByActor: params.confirmImmediately ? actorLabelRef.current : null,
+        });
+        createdId = created.id;
+        return { ...base, records: [...base.records, created] };
       });
       updateProjectUi(wsId, (prev) => ({
         ...prev,
         reviewTab: params.confirmImmediately ? 'current' : 'needs_review',
-        selectedRecordId: created.id,
-        cloudDraft: { ...prev.cloudDraft, approvedPacket: null },
+        selectedRecordId: createdId,
+        comparison: null,
       }));
+      invalidateUnsentApproval(wsId);
       setActiveScreen('review');
-      return created;
     },
-    [actorLabel, bundle, persistWorkspace, revisionsById, sourcesById, updateProjectUi],
+    [commit, invalidateUnsentApproval, requireActiveWorkspaceId, updateProjectUi],
   );
 
-  // Handoff & Cloud Approval operations
-  const createSnapshot = useCallback(
-    async (includeCloudProposal = true): Promise<HandoffSnapshot> => {
-      if (!bundle) {
-        throw new Error('No active project.');
-      }
-      const wsId = bundle.workspace.id;
-      const candidateProposal = includeCloudProposal
-        ? bundle.cloudProposals.find((p) => p.workspaceId === wsId) ?? null
-        : null;
+  // ---------------------------------------------------------------------------
+  // Handoff and cloud suggestions
+  // ---------------------------------------------------------------------------
+
+  const createSnapshot = useCallback(async (): Promise<HandoffSnapshot> => {
+    const wsId = requireActiveWorkspaceId();
+    let created: HandoffSnapshot | null = null;
+    await commit(wsId, async (base) => {
       const snap = await createHandoffSnapshot({
-        workspace: bundle.workspace,
-        sources: bundle.sources,
-        revisions: bundle.revisions,
-        records: bundle.records,
-        cloudProposal: candidateProposal,
+        workspace: base.workspace,
+        sources: base.sources,
+        revisions: base.revisions,
+        records: base.records,
+        // Only this project's own, still-current suggestion can be attached.
+        cloudProposal: base.cloudProposals.find((p) => p.workspaceId === wsId) ?? null,
       });
-      await persistWorkspace({
-        ...bundle,
-        snapshots: [snap, ...bundle.snapshots],
-      });
-      updateProjectUi(wsId, (prev) => ({
-        ...prev,
-        selectedSnapshotId: snap.id,
-      }));
-      return snap;
-    },
-    [bundle, persistWorkspace, updateProjectUi],
-  );
+      created = snap;
+      return { ...base, snapshots: [snap, ...base.snapshots] };
+    });
+    const snap = created as HandoffSnapshot | null;
+    if (!snap) {
+      throw new Error('The handoff could not be saved.');
+    }
+    updateProjectUi(wsId, (prev) => ({ ...prev, selectedSnapshotId: snap.id }));
+    return snap;
+  }, [commit, requireActiveWorkspaceId, updateProjectUi]);
 
-  const buildCurrentCloudDraft = useCallback(
-    (targetBundle: WorkspaceStateBundle, draftState: ProjectCloudDraftState): OutgoingPacketDraft => {
-      const sMap = new Map(targetBundle.sources.map((s) => [s.id, s]));
-      const rMap = new Map(targetBundle.revisions.map((r) => [r.id, r]));
-      return buildOutgoingPacketDraft({
+  const buildCloudDraft = useCallback(
+    (targetBundle: WorkspaceStateBundle, draftState: ProjectCloudDraftState): OutgoingPacketDraft =>
+      buildOutgoingPacketDraft({
         workspace: targetBundle.workspace,
         records: targetBundle.records,
         selectedRecordIds: new Set(draftState.selectedRecordIds),
-        sourcesById: sMap,
-        revisionsById: rMap,
+        sourcesById: new Map(targetBundle.sources.map((s) => [s.id, s])),
+        revisionsById: new Map(targetBundle.revisions.map((r) => [r.id, r])),
         includeSourceTitles: draftState.includeSourceTitles,
         includeQuotations: draftState.includeQuotations,
         customInstructions: draftState.customInstructions,
-        goalOverride: draftState.goalOverride,
+        goalOverride: draftState.goalOverride ?? undefined,
         itemOverrides: draftState.itemOverrides,
-      });
-    },
+      }),
     [],
   );
 
   const mutateCloudDraft = useCallback(
-    (
-      updater: (
-        prev: ProjectCloudDraftState,
-        eligibleIds: readonly string[],
-      ) => ProjectCloudDraftState,
-    ) => {
-      if (!bundle) return;
-      const wsId = bundle.workspace.id;
-      const eligibleIds = bundle.records
-        .filter(
-          (r) =>
-            r.lifecycleState === 'accepted' &&
-            isRecordBackingEligible(r, sourcesById, revisionsById),
-        )
-        .map((r) => r.id);
-
-      updateProjectUi(wsId, (prev) => ({
-        ...prev,
-        cloudDraft: updater(prev.cloudDraft, eligibleIds),
-      }));
+    (updater: (prev: ProjectCloudDraftState) => ProjectCloudDraftState) => {
+      const wsId = activeWorkspaceIdRef.current;
+      if (!wsId) return;
+      updateProjectUi(wsId, (prev) => {
+        if (prev.cloudDraft.dispatchStatus === 'pending') {
+          return prev; // the outgoing content is frozen while a request is in flight
+        }
+        const nextDraft = updater(prev.cloudDraft);
+        return {
+          ...prev,
+          cloudDraft: {
+            ...nextDraft,
+            // A new edit clears the previous send result, so the dialog shows the live state.
+            dispatchStatus: 'idle',
+            dispatchError: null,
+          },
+        };
+      });
     },
-    [bundle, revisionsById, sourcesById, updateProjectUi],
+    [updateProjectUi],
   );
 
   const approveCurrentCloudDraft = useCallback(async (): Promise<ApprovalPacket> => {
-    if (!bundle || !currentProjectUi) {
-      throw new Error('No active project.');
+    const wsId = requireActiveWorkspaceId();
+    const live = latestBundlesRef.current.get(wsId);
+    const ui = projectUiRef.current[wsId];
+    if (!live || !ui) {
+      throw new Error('Open a project first.');
     }
-    const wsId = bundle.workspace.id;
-    const draft = buildCurrentCloudDraft(bundle, currentProjectUi.cloudDraft);
+    const draft = buildCloudDraft(live, ui.cloudDraft);
     const packet = await createApprovalPacket({
       draft,
-      approvedBy: actorLabel,
+      approvedBy: actorLabelRef.current,
+      ledger: { workspace: live.workspace, records: live.records, revisions: live.revisions },
     });
     updateProjectUi(wsId, (prev) => ({
       ...prev,
@@ -1231,91 +1350,71 @@ export function useRebriefController() {
       },
     }));
     return packet;
-  }, [actorLabel, buildCurrentCloudDraft, bundle, currentProjectUi, updateProjectUi]);
+  }, [buildCloudDraft, requireActiveWorkspaceId, updateProjectUi]);
 
   const sendApprovedCloudRequest = useCallback(async () => {
-    if (!bundle || !currentProjectUi?.cloudDraft.approvedPacket) return;
-    const originWorkspaceId = bundle.workspace.id;
+    const originWorkspaceId = activeWorkspaceIdRef.current;
+    if (!originWorkspaceId) return;
+    const packet = projectUiRef.current[originWorkspaceId]?.cloudDraft.approvedPacket;
+    const startBundle = latestBundlesRef.current.get(originWorkspaceId);
+    if (!packet || !startBundle) return;
     if (cloudAbortByWorkspaceRef.current.has(originWorkspaceId)) {
-      return; // Already in flight for this workspace
+      return; // already sending for this project
     }
 
-    const packet = currentProjectUi.cloudDraft.approvedPacket;
-    const baselineFingerprint = computeMaterialStateFingerprint({
-      workspace: bundle.workspace,
-      sources: bundle.sources,
-      revisions: bundle.revisions,
-      records: bundle.records,
-    });
-
+    const baselineFingerprint = computeMaterialStateFingerprint(startBundle);
     const controller = new AbortController();
     cloudAbortByWorkspaceRef.current.set(originWorkspaceId, controller);
     updateProjectUi(originWorkspaceId, (prev) => ({
       ...prev,
-      cloudDraft: {
-        ...prev.cloudDraft,
-        dispatchStatus: 'pending',
-        dispatchError: null,
-      },
+      cloudDraft: { ...prev.cloudDraft, dispatchStatus: 'pending', dispatchError: null },
     }));
 
     const onlineAtStart = navigator.onLine;
-    const testAdapter = getOptionalSyntheticTestAdapter();
+    const usingInjectedRunner = Boolean(depsRef.current.cloudRunner);
 
     try {
       const res = await synthesizeContinuationFromApprovedPacket({
         packet,
         signal: controller.signal,
-        runner: testAdapter?.cloudRunner,
+        runner: depsRef.current.cloudRunner,
         currentDraft: () => {
-          const liveWsBundle = latestBundlesRef.current.get(originWorkspaceId);
+          const liveBundle = latestBundlesRef.current.get(originWorkspaceId);
           const liveUi = projectUiRef.current[originWorkspaceId];
-          if (!liveWsBundle || !liveUi) return undefined;
-          return buildCurrentCloudDraft(liveWsBundle, liveUi.cloudDraft);
+          if (!liveBundle || !liveUi) return undefined;
+          return buildCloudDraft(liveBundle, liveUi.cloudDraft);
         },
         assertPacketStillEligible: () => {
-          const liveWsBundle = latestBundlesRef.current.get(originWorkspaceId);
-          if (!liveWsBundle) {
-            throw new Error('Origin project was deleted before cloud dispatch.');
+          const liveBundle = latestBundlesRef.current.get(originWorkspaceId);
+          if (!liveBundle) {
+            throw new ClassifiedAiError(
+              'ABORTED',
+              'The project was deleted before the request was sent.',
+              false,
+            );
           }
           verifyApprovalPacketWorkspaceEligibility({
             packet,
-            workspace: liveWsBundle.workspace,
-            sources: liveWsBundle.sources,
-            revisions: liveWsBundle.revisions,
-            records: liveWsBundle.records,
+            workspace: liveBundle.workspace,
+            sources: liveBundle.sources,
+            revisions: liveBundle.revisions,
+            records: liveBundle.records,
           });
         },
-        hasWorkspaceChangedDuringRequest: () => {
-          const liveWsBundle = latestBundlesRef.current.get(originWorkspaceId);
-          if (!liveWsBundle) return true;
-          const nowFp = computeMaterialStateFingerprint({
-            workspace: liveWsBundle.workspace,
-            sources: liveWsBundle.sources,
-            revisions: liveWsBundle.revisions,
-            records: liveWsBundle.records,
-          });
-          return nowFp !== baselineFingerprint;
+        hasLedgerChangedDuringRequest: () => {
+          const liveBundle = latestBundlesRef.current.get(originWorkspaceId);
+          return !liveBundle || computeMaterialStateFingerprint(liveBundle) !== baselineFingerprint;
         },
       });
 
-      // Strict request-origin isolation: reload originWorkspaceId from latestBundlesRef / IndexedDB,
-      // NEVER append to whichever workspace happens to be open now!
-      const latestOrigin =
-        latestBundlesRef.current.get(originWorkspaceId) ??
-        (await loadWorkspaceBundle(originWorkspaceId));
-      if (!latestOrigin) {
-        // Project was deleted while request was in flight; discard without resurrecting
-        return;
-      }
+      // The result is saved into the project that asked for it, whichever project is open now.
+      // If that project was deleted meanwhile, commit() refuses and the result is dropped.
+      await commit(originWorkspaceId, (base) => ({
+        ...base,
+        cloudProposals: [res.proposal, ...base.cloudProposals],
+      }));
 
-      const updatedOrigin: WorkspaceStateBundle = {
-        ...latestOrigin,
-        cloudProposals: [res.proposal, ...latestOrigin.cloudProposals],
-      };
-      await persistWorkspace(updatedOrigin);
-
-      if (!testAdapter?.cloudRunner) {
+      if (!usingInjectedRunner) {
         await recordCapabilityObservation({
           id: createStableId('obs'),
           recordedAt: new Date().toISOString(),
@@ -1327,15 +1426,16 @@ export function useRebriefController() {
           ok: true,
           latencyMs: res.latencyMs,
           onlineAtStart,
-          detail: `Processed in cloud (${res.proposal.modelName}, inferenceSource="${res.rawSdkInferenceSource}").`,
+          detail: `${res.proposal.modelName}; ${res.proposal.recommendedNextActions.length} suggested action(s); ${res.proposal.rejectedReferenceCount} reference(s) rejected by validation; ${res.attempts} attempt(s).`,
         });
-        await refreshDiagnosticsAndEnv();
       }
 
       updateProjectUi(originWorkspaceId, (prev) => ({
         ...prev,
         cloudDraft: {
           ...prev.cloudDraft,
+          // The approval was consumed by this send; sending again needs a fresh approval.
+          approvedPacket: null,
           dispatchStatus: 'succeeded',
           dispatchError: null,
           lastCompletedProposalId: res.proposal.id,
@@ -1347,16 +1447,18 @@ export function useRebriefController() {
           kind: res.proposal.freshness === 'current' ? 'success' : 'warning',
           message:
             res.proposal.freshness === 'current'
-              ? `${testAdapter?.cloudRunner ? '[Synthetic Test Adapter] ' : ''}Cloud suggestions received (${res.proposal.modelName}). Review them in Handoff.`
-              : 'Project state changed while cloud suggestions were generating; marked Needs review.',
+              ? 'Suggestions received from the cloud model. They are shown in Handoff as suggestions and change nothing in your review.'
+              : 'Suggestions arrived, but the project changed while they were being generated, so they are marked out of date.',
         });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
       const wasCancelled =
-        controller.signal.aborted || msg.toLowerCase().includes('cancel');
+        controller.signal.aborted ||
+        (err instanceof ClassifiedAiError && err.category === 'ABORTED');
+      const approvalInvalid = err instanceof Error && err.name === 'ApprovalInvalidatedError';
+      const msg = errorMessage(err);
 
-      if (!testAdapter?.cloudRunner) {
+      if (!usingInjectedRunner && !wasCancelled && !approvalInvalid) {
         await recordCapabilityObservation({
           id: createStableId('obs'),
           recordedAt: new Date().toISOString(),
@@ -1367,30 +1469,27 @@ export function useRebriefController() {
           ok: false,
           latencyMs: 0,
           onlineAtStart,
-          detail: msg,
+          detail:
+            err instanceof ClassifiedAiError ? `${err.category}: ${err.message}` : 'Unclassified error.',
         });
-        await refreshDiagnosticsAndEnv();
       }
 
       updateProjectUi(originWorkspaceId, (prev) => ({
         ...prev,
         cloudDraft: {
           ...prev.cloudDraft,
+          approvedPacket: approvalInvalid ? null : prev.cloudDraft.approvedPacket,
           dispatchStatus: wasCancelled ? 'cancelled' : 'failed',
-          dispatchError: wasCancelled ? 'Cloud request cancelled.' : msg,
+          dispatchError: wasCancelled
+            ? 'Request cancelled. If it had already been sent, the content that left this device cannot be recalled.'
+            : msg,
         },
       }));
     } finally {
       cloudAbortByWorkspaceRef.current.delete(originWorkspaceId);
+      void refreshDiagnosticsAndEnv();
     }
-  }, [
-    buildCurrentCloudDraft,
-    bundle,
-    currentProjectUi,
-    persistWorkspace,
-    refreshDiagnosticsAndEnv,
-    updateProjectUi,
-  ]);
+  }, [buildCloudDraft, commit, refreshDiagnosticsAndEnv, updateProjectUi]);
 
   const cancelCloudSynthesis = useCallback((workspaceId?: string) => {
     const targetId = workspaceId ?? activeWorkspaceIdRef.current;
@@ -1398,20 +1497,24 @@ export function useRebriefController() {
     cloudAbortByWorkspaceRef.current.get(targetId)?.abort();
   }, []);
 
-  // Local model preparation
+  // ---------------------------------------------------------------------------
+  // On-device model preparation
+  // ---------------------------------------------------------------------------
+
   const prepareLocalAi = useCallback(async () => {
+    if (preparingLocalModel) return;
     setPreparingLocalModel(true);
     setPrepareProgress(0);
     setPrepareError(null);
     const onlineAtStart = navigator.onLine;
-    const testAdapter = getOptionalSyntheticTestAdapter();
+    const usingInjectedRunner = Boolean(depsRef.current.onDeviceRunner);
 
     try {
       const res = await prepareLocalOnDeviceModel(
-        (fraction) => setPrepareProgress(Math.round(fraction * 100)),
-        testAdapter?.onDeviceRunner,
+        (fraction) => setPrepareProgress(Math.max(0, Math.min(100, Math.round(fraction * 100)))),
+        depsRef.current.onDeviceRunner,
       );
-      if (!testAdapter?.onDeviceRunner) {
+      if (!usingInjectedRunner) {
         await recordCapabilityObservation({
           id: createStableId('obs'),
           recordedAt: new Date().toISOString(),
@@ -1422,18 +1525,18 @@ export function useRebriefController() {
           ok: true,
           latencyMs: res.latencyMs,
           onlineAtStart,
-          detail: `On-device model prepared via initializeDeviceModel() in ${res.latencyMs}ms.`,
+          detail: 'Model prepared. Preparation is not an inference run.',
         });
       }
       await refreshDiagnosticsAndEnv();
       setNotice({
         kind: 'success',
-        message: 'On-device AI model is ready on this device.',
+        message: 'The on-device model is ready. Nothing has been analyzed yet.',
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errorMessage(err);
       setPrepareError(msg);
-      if (!testAdapter?.onDeviceRunner) {
+      if (!usingInjectedRunner) {
         await recordCapabilityObservation({
           id: createStableId('obs'),
           recordedAt: new Date().toISOString(),
@@ -1444,23 +1547,32 @@ export function useRebriefController() {
           ok: false,
           latencyMs: 0,
           onlineAtStart,
-          detail: msg,
+          detail:
+            err instanceof ClassifiedAiError ? `${err.category}: ${err.message}` : 'Unclassified error.',
         });
       }
       await refreshDiagnosticsAndEnv();
     } finally {
       setPreparingLocalModel(false);
+      setPrepareProgress(null);
     }
-  }, [refreshDiagnosticsAndEnv]);
+  }, [preparingLocalModel, refreshDiagnosticsAndEnv]);
 
   const purgeQuarantinedProposals = useCallback(async () => {
     await clearQuarantinedLegacyProposals();
     await refreshDiagnosticsAndEnv();
-    setNotice({
-      kind: 'info',
-      message: 'Cleared quarantined legacy items.',
-    });
+    setNotice({ kind: 'info', message: 'Quarantined items were removed.' });
   }, [refreshDiagnosticsAndEnv]);
+
+  const updateCurrentProjectUi = useCallback(
+    (updater: (prev: ProjectUiState) => ProjectUiState) => {
+      const wsId = activeWorkspaceIdRef.current;
+      if (wsId) {
+        updateProjectUi(wsId, updater);
+      }
+    },
+    [updateProjectUi],
+  );
 
   return {
     workspaces,
@@ -1468,8 +1580,7 @@ export function useRebriefController() {
     loadingStorage,
     storageError,
     dismissStorageError: () => setStorageError(null),
-    lastSavedAt,
-    savingInFlight,
+    saveState,
     notice,
     dismissNotice: () => setNotice(null),
     setNotice,
@@ -1482,16 +1593,12 @@ export function useRebriefController() {
     chunkCharLimit,
     setChunkCharLimit,
     currentProjectUi,
-    updateCurrentProjectUi: (updater: (prev: ProjectUiState) => ProjectUiState) => {
-      if (bundle) {
-        updateProjectUi(bundle.workspace.id, updater);
-      }
-    },
+    updateCurrentProjectUi,
     sourcesById,
     revisionsById,
     envReport,
-    hasObservedLocalExecution,
-    hasObservedCloudExecution,
+    latestOnDeviceRun,
+    latestCloudRun,
     preparingLocalModel,
     prepareProgress,
     prepareError,
@@ -1500,11 +1607,11 @@ export function useRebriefController() {
     quarantinedCount,
     purgeQuarantinedProposals,
     refreshDiagnosticsAndEnv,
-    currentExtraction: bundle
-      ? activeExtractionsByWorkspace[bundle.workspace.id] ?? null
-      : null,
+    currentExtraction: bundle ? (extractionsByWorkspace[bundle.workspace.id] ?? null) : null,
+    canLoadPrewrittenSampleReview: bundle ? canLoadPrewrittenSampleReview(bundle) : false,
     createBlankProject,
     loadSampleProject,
+    loadPrewrittenSampleReview,
     switchWorkspace,
     renameCurrentProject,
     updateProjectGoal,
@@ -1512,21 +1619,23 @@ export function useRebriefController() {
     importSource,
     replaceSource,
     deleteSource,
-    extractSuggestionsFromSource,
+    extractSuggestions,
     cancelSourceExtraction,
     confirmRecord,
-    editRecord,
+    saveRecordDraft,
     transitionRecord,
     supersedeRecord,
-    resolveComparisonKeepOneRejectOther,
-    resolveComparisonLeaveUnresolved,
+    keepRecordInComparison,
+    linkRecordsForLater,
     setTaskCompletion,
     createManualItem,
     createSnapshot,
-    buildCurrentCloudDraft,
+    buildCloudDraft,
     mutateCloudDraft,
     approveCurrentCloudDraft,
     sendApprovedCloudRequest,
     cancelCloudSynthesis,
   };
 }
+
+export type RebriefController = ReturnType<typeof useRebriefController>;

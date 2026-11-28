@@ -1,28 +1,32 @@
 import { Schema } from 'firebase/ai';
 
 /**
- * Structured output schema for single-turn ON_DEVICE candidate extraction.
- * Passed via `onDeviceParams.promptOptions.responseConstraint` per official Firebase AI Logic docs.
+ * Structured-output schemas.
+ *
+ * On-device requests pass the schema as `onDeviceParams.promptOptions.responseConstraint`.
+ * Cloud requests pass it as `inCloudParams.generationConfig.responseSchema` together with
+ * `responseMimeType: "application/json"`. In both cases the parsed result is validated again by
+ * the domain layer, because a schema constrains shape and says nothing about truth.
  */
+
+/** Candidates extracted on-device from one chunk of raw notes. */
 export const ON_DEVICE_EXTRACTION_SCHEMA = Schema.object({
   properties: {
     candidates: Schema.array({
+      maxItems: 5,
       items: Schema.object({
         properties: {
           type: Schema.enumString({
             enum: ['decision', 'constraint', 'task', 'question'],
           }),
           statement: Schema.string({
-            description: 'Concise neutral statement of the candidate item.',
-          }),
-          rationale: Schema.string({
-            description: 'Explicitly stated reason in the source, if any.',
+            description: 'Short neutral summary of the item, under 25 words.',
           }),
           quotation: Schema.string({
-            description: 'Exact verbatim substring copied directly from the source passage.',
+            description: 'One sentence or line copied exactly from the notes.',
           }),
-          sourceRevisionId: Schema.string({
-            description: 'The exact sourceRevisionId provided in the prompt header.',
+          rationale: Schema.string({
+            description: 'The reason given in the notes, if any.',
           }),
           taskStatus: Schema.enumString({
             enum: ['open', 'reported_complete'],
@@ -34,58 +38,40 @@ export const ON_DEVICE_EXTRACTION_SCHEMA = Schema.object({
   },
 });
 
-/**
- * Minimal schema used by the Gate 1 Capability Page to prove real ONLY_ON_DEVICE structured extraction.
- */
-export const CAPABILITY_PROBE_ON_DEVICE_SCHEMA = Schema.object({
+/** Shape of the fixed on-device self-test in Settings > Diagnostics. */
+export const ON_DEVICE_SELF_TEST_SCHEMA = Schema.object({
   properties: {
-    extractedDecision: Schema.string(),
-    verbatimQuote: Schema.string(),
+    decision: Schema.string(),
+    quotation: Schema.string(),
   },
 });
 
-/**
- * Structured output schema for ONLY_IN_CLOUD continuation synthesis.
- * Passed via `inCloudParams.generationConfig.responseSchema` + `responseMimeType: "application/json"`.
- */
+const SUGGESTED_ITEM_SCHEMA = Schema.object({
+  properties: {
+    title: Schema.string({ description: 'Short imperative title.' }),
+    detail: Schema.string({ description: 'One or two sentences of concrete detail.' }),
+    referencedRecordIds: Schema.array({
+      description: 'IDs from the allowed list that this item is based on.',
+      items: Schema.string(),
+    }),
+  },
+});
+
+/** Continuation suggestions returned by the cloud model. */
 export const CLOUD_CONTINUATION_SCHEMA = Schema.object({
   properties: {
     summary: Schema.string({
-      description: 'Brief 2-3 sentence synthesis of current approved project state.',
+      description: 'Two or three sentences on where the project stands, based only on the approved records.',
     }),
-    recommendedNextActions: Schema.array({
-      items: Schema.object({
-        properties: {
-          title: Schema.string(),
-          detail: Schema.string(),
-          referencedRecordIds: Schema.array({
-            items: Schema.string(),
-          }),
-        },
-      }),
-    }),
-    openRisksAndQuestions: Schema.array({
-      items: Schema.object({
-        properties: {
-          title: Schema.string(),
-          detail: Schema.string(),
-          referencedRecordIds: Schema.array({
-            items: Schema.string(),
-          }),
-        },
-      }),
-    }),
+    recommendedNextActions: Schema.array({ items: SUGGESTED_ITEM_SCHEMA }),
+    openRisksAndQuestions: Schema.array({ items: SUGGESTED_ITEM_SCHEMA }),
   },
 });
 
-/**
- * Minimal schema used by the Gate 1 Capability Page to prove real ONLY_IN_CLOUD structured output + App Check.
- */
-export const CAPABILITY_PROBE_CLOUD_SCHEMA = Schema.object({
+/** Shape of the fixed cloud self-test in Settings > Diagnostics. */
+export const CLOUD_SELF_TEST_SCHEMA = Schema.object({
   properties: {
-    continuationSummary: Schema.string(),
-    referencedIds: Schema.array({
-      items: Schema.string(),
-    }),
+    nextStep: Schema.string(),
+    referencedIds: Schema.array({ items: Schema.string() }),
   },
 });

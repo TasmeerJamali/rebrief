@@ -1,10 +1,22 @@
 import React from 'react';
 import type {
+  EvidenceRecord,
   EvidenceRecordType,
   QuotationMatchStatus,
   RecordLifecycleState,
+  RecordOrigin,
   TaskCompletionState,
 } from '../../domain/types';
+
+/**
+ * Wording for every state the interface shows.
+ *
+ * Each word means one thing and they are never merged into a single "verified" badge:
+ * - Confirmed: a person accepted the item.
+ * - Quote found: the quotation matches the stored source text. Nothing more.
+ * - Reported complete: the notes claim it. Confirmed complete: a person said so.
+ * - Needs review: the source behind the item changed or was deleted.
+ */
 
 export function formatRecordTypeLabel(type: EvidenceRecordType): string {
   switch (type) {
@@ -21,14 +33,14 @@ export function formatRecordTypeLabel(type: EvidenceRecordType): string {
 
 export function formatLifecycleLabel(
   state: RecordLifecycleState,
-  staleReason?: 'source_replaced' | 'source_deleted' | null,
+  staleReason?: EvidenceRecord['staleReason'],
 ): string {
   switch (state) {
     case 'accepted':
       return 'Confirmed';
     case 'needs_review':
-      if (staleReason === 'source_deleted') return 'Needs review · Source deleted';
-      if (staleReason === 'source_replaced') return 'Needs review · Source changed';
+      if (staleReason === 'source_deleted') return 'Needs review: source deleted';
+      if (staleReason === 'source_replaced') return 'Needs review: source changed';
       return 'Needs review';
     case 'proposed':
       return 'Suggested';
@@ -63,61 +75,54 @@ export function formatTaskStatusLabel(status: TaskCompletionState): string {
   }
 }
 
-export const LifecyclePill: React.FC<{
+export function formatOriginLabel(origin: RecordOrigin): string {
+  switch (origin) {
+    case 'on_device_ai':
+      return 'Suggested by the on-device model';
+    case 'sample':
+      return 'Pre-written sample item (not model output)';
+    case 'manual':
+      return 'Added by hand';
+  }
+}
+
+export const TypeTag: React.FC<{ readonly type: EvidenceRecordType }> = ({ type }) => (
+  <span className="tag">{formatRecordTypeLabel(type)}</span>
+);
+
+export const LifecycleStatus: React.FC<{
   readonly state: RecordLifecycleState;
-  readonly staleReason?: 'source_replaced' | 'source_deleted' | null;
+  readonly staleReason?: EvidenceRecord['staleReason'];
   readonly compact?: boolean;
 }> = ({ state, staleReason, compact }) => {
-  const toneClass =
+  const tone =
     state === 'accepted'
-      ? 'pill-confirmed'
+      ? 'confirmed'
       : state === 'needs_review'
         ? staleReason === 'source_deleted'
-          ? 'pill-error'
-          : 'pill-warning'
+          ? 'error'
+          : 'review'
         : state === 'proposed'
-          ? 'pill-suggested'
+          ? 'suggested'
           : state === 'unresolved'
-            ? 'pill-warning'
-            : 'pill-muted';
-
-  const text = compact
-    ? state === 'needs_review'
-      ? 'Needs review'
-      : formatLifecycleLabel(state)
-    : formatLifecycleLabel(state, staleReason);
-
-  return <span className={`status-pill ${toneClass}`}>{text}</span>;
+            ? 'unresolved'
+            : 'history';
+  const text = compact ? formatLifecycleLabel(state) : formatLifecycleLabel(state, staleReason);
+  return <span className={`status status--${tone}`}>{text}</span>;
 };
 
-export const QuoteMatchPill: React.FC<{
-  readonly status: QuotationMatchStatus;
-}> = ({ status }) => {
-  const toneClass =
-    status === 'exact_unique'
-      ? 'pill-neutral-ok'
-      : status === 'exact_ambiguous'
-        ? 'pill-warning'
-        : 'pill-error';
-  return (
-    <span className={`status-pill ${toneClass}`}>
-      {formatQuoteMatchLabel(status)}
-    </span>
-  );
+export const QuoteStatus: React.FC<{ readonly status: QuotationMatchStatus }> = ({ status }) => {
+  const tone =
+    status === 'exact_unique' ? 'confirmed' : status === 'exact_ambiguous' ? 'review' : 'error';
+  return <span className={`status status--plain status--${tone}`}>{formatQuoteMatchLabel(status)}</span>;
 };
 
-export const TaskCompletionPill: React.FC<{
-  readonly status: TaskCompletionState;
-}> = ({ status }) => {
-  const toneClass =
+export const TaskStatus: React.FC<{ readonly status: TaskCompletionState }> = ({ status }) => {
+  const tone =
     status === 'user_confirmed_complete'
-      ? 'pill-confirmed'
+      ? 'confirmed'
       : status === 'reported_complete'
-        ? 'pill-warning'
-        : 'pill-muted';
-  return (
-    <span className={`status-pill ${toneClass}`}>
-      {formatTaskStatusLabel(status)}
-    </span>
-  );
+        ? 'review'
+        : 'suggested';
+  return <span className={`status status--${tone}`}>{formatTaskStatusLabel(status)}</span>;
 };

@@ -21,6 +21,8 @@
     "probe:chrome": "node scripts/probe-chrome-hybrid.mjs"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "5.3.0",
+    "@fontsource/ibm-plex-sans": "5.3.0",
     "firebase": "13.4.0",
     "idb": "8.0.4",
     "lucide-react": "1.82.0",

@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS,
   renderApprovedPrompt,
   scanSensitivePatterns,
   verifyApprovalPacketIntegrity,
 } from '../../domain/approvalPacket';
 import { isRecordBackingEligible } from '../../domain/freshness';
 import type {
+  CloudContinuationProposal,
   EvidenceRecord,
   OutgoingPacketDraft,
   Source,
@@ -27,20 +29,27 @@ interface CloudApprovalModalProps {
   readonly revisionsById: ReadonlyMap<string, SourceRevision>;
   readonly cloudDraftState: ProjectCloudDraftState;
   readonly outgoingDraft: OutgoingPacketDraft;
+  readonly cloudProposals: readonly CloudContinuationProposal[];
   readonly cloudConfigured: boolean;
+  readonly cloudConfigIssue: string | null;
+  readonly cloudModelName: string;
+  readonly online: boolean;
   readonly onClose: () => void;
   readonly onOpenCloudSettings: () => void;
+  readonly onViewInHandoff: () => void;
   readonly onMutateCloudDraft: (
-    updater: (
-      prev: ProjectCloudDraftState,
-      eligibleIds: readonly string[],
-    ) => ProjectCloudDraftState,
+    updater: (prev: ProjectCloudDraftState) => ProjectCloudDraftState,
   ) => void;
   readonly onApproveDraft: () => Promise<unknown>;
   readonly onSendToCloud: () => Promise<void>;
   readonly onCancelCloud: () => void;
 }
 
+/**
+ * The only route by which project content reaches a cloud model.
+ * One flow: choose confirmed items, read the exact text that will be sent, approve that text,
+ * then send it. Approval is bound to the exact text, so any later edit requires approving again.
+ */
 export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
   open,
   workspace,
@@ -49,111 +58,130 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
   revisionsById,
   cloudDraftState,
   outgoingDraft,
+  cloudProposals,
   cloudConfigured,
+  cloudConfigIssue,
+  cloudModelName,
+  online,
   onClose,
   onOpenCloudSettings,
+  onViewInHandoff,
   onMutateCloudDraft,
   onApproveDraft,
   onSendToCloud,
   onCancelCloud,
 }) => {
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
-  const [packetValidNow, setPacketValidNow] = useState(false);
-  const [editedSinceApproval, setEditedSinceApproval] = useState(false);
-  const [hadApprovalInSession, setHadApprovalInSession] = useState(false);
-  const [localApprovalError, setLocalApprovalError] = useState<string | null>(null);
+  const [approvalValid, setApprovalValid] = useState(false);
+  const [approvedInThisVisit, setApprovedInThisVisit] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  const eligibleConfirmedRecords = useMemo(
+  const eligibleRecords = useMemo(
     () =>
       records.filter(
-        (r) =>
-          r.lifecycleState === 'accepted' &&
-          isRecordBackingEligible(r, sourcesById, revisionsById),
+        (r) => r.lifecycleState === 'accepted' && isRecordBackingEligible(r, sourcesById, revisionsById),
       ),
     [records, revisionsById, sourcesById],
   );
-
+  const eligibleIds = useMemo(() => eligibleRecords.map((r) => r.id), [eligibleRecords]);
   const selectedSet = useMemo(
     () => new Set(cloudDraftState.selectedRecordIds),
     [cloudDraftState.selectedRecordIds],
   );
 
-  const exactRenderedPrompt = useMemo(
-    () => renderApprovedPrompt(outgoingDraft),
-    [outgoingDraft],
-  );
+  const exactPrompt = useMemo(() => renderApprovedPrompt(outgoingDraft), [outgoingDraft]);
+  const patternWarnings = useMemo(() => scanSensitivePatterns(exactPrompt), [exactPrompt]);
 
-  const patternWarnings = useMemo(
-    () => scanSensitivePatterns(exactRenderedPrompt),
-    [exactRenderedPrompt],
-  );
+  const packet = cloudDraftState.approvedPacket;
+  const status = cloudDraftState.dispatchStatus;
+  const isPending = status === 'pending';
 
-  // Re-verify immutable packet integrity whenever draft or packet changes
+  // The approval only counts while the packet still equals the content on screen.
   useEffect(() => {
     let active = true;
-    const pkt = cloudDraftState.approvedPacket;
-    if (!pkt) {
-      setPacketValidNow(false);
-      setEditedSinceApproval(hadApprovalInSession);
+    if (!packet) {
+      setApprovalValid(false);
       return;
     }
-    setHadApprovalInSession(true);
-    verifyApprovalPacketIntegrity(pkt, outgoingDraft)
-      .then(() => {
-        if (active) {
-          setPacketValidNow(true);
-          setEditedSinceApproval(false);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setPacketValidNow(false);
-          setEditedSinceApproval(true);
-        }
-      });
+    verifyApprovalPacketIntegrity(packet, outgoingDraft)
+      .then(() => active && setApprovalValid(true))
+      .catch(() => active && setApprovalValid(false));
     return () => {
       active = false;
     };
-  }, [cloudDraftState.approvedPacket, hadApprovalInSession, outgoingDraft]);
+  }, [outgoingDraft, packet]);
 
   useEffect(() => {
     if (!open) {
       setEditingItemId(null);
-      setLocalApprovalError(null);
-      if (!cloudDraftState.approvedPacket) {
-        setHadApprovalInSession(false);
-      }
+      setLocalError(null);
+      setApprovedInThisVisit(false);
     }
-  }, [cloudDraftState.approvedPacket, open]);
+  }, [open]);
 
-  const toggleRecordSelection = (recId: string) => {
-    onMutateCloudDraft((prev) => {
-      const has = prev.selectedRecordIds.includes(recId);
-      const nextIds = has
+  const completedProposal =
+    status === 'succeeded'
+      ? (cloudProposals.find((p) => p.id === cloudDraftState.lastCompletedProposalId) ?? null)
+      : null;
+
+  const nothingSelected = outgoingDraft.items.length === 0;
+  const contentChangedAfterApproval =
+    approvedInThisVisit && !approvalValid && !isPending && status !== 'succeeded';
+
+  const toggleRecord = (recId: string) =>
+    onMutateCloudDraft((prev) => ({
+      ...prev,
+      selectedRecordIds: prev.selectedRecordIds.includes(recId)
         ? prev.selectedRecordIds.filter((id) => id !== recId)
-        : [...prev.selectedRecordIds, recId];
-      return {
-        ...prev,
-        initialized: true,
-        selectedRecordIds: nextIds,
-      };
-    });
-  };
+        : [...prev.selectedRecordIds, recId],
+    }));
 
-  const updateItemOverride = (recId: string, patch: CloudItemFieldOverride) => {
+  const updateOverride = (recId: string, patch: CloudItemFieldOverride) =>
     onMutateCloudDraft((prev) => ({
       ...prev,
       itemOverrides: {
         ...prev.itemOverrides,
-        [recId]: {
-          ...(prev.itemOverrides[recId] ?? {}),
-          ...patch,
-        },
+        [recId]: { ...(prev.itemOverrides[recId] ?? {}), ...patch },
       },
     }));
+
+  const approve = () => {
+    if (approving) return;
+    setApproving(true);
+    setLocalError(null);
+    onApproveDraft()
+      .then(() => setApprovedInThisVisit(true))
+      .catch((err: unknown) => setLocalError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setApproving(false));
   };
 
-  const isPending = cloudDraftState.dispatchStatus === 'pending';
+  let statusLine: React.ReactNode;
+  if (isPending) {
+    statusLine = 'Waiting for the cloud model...';
+  } else if (status === 'succeeded') {
+    statusLine = 'Sent. Suggestions received.';
+  } else if (approvalValid) {
+    statusLine = (
+      <span data-testid="packet-approval-status">
+        <strong>Content approved.</strong> Exactly the text shown above will be sent.
+      </span>
+    );
+  } else if (contentChangedAfterApproval) {
+    statusLine = (
+      <span data-testid="packet-approval-status">
+        <strong>Content changed. Review and approve again.</strong>
+      </span>
+    );
+  } else if (nothingSelected) {
+    statusLine = <span data-testid="packet-approval-status">Select at least one confirmed item.</span>;
+  } else {
+    statusLine = (
+      <span data-testid="packet-approval-status">
+        Not approved yet. Read the text, then approve it.
+      </span>
+    );
+  }
 
   return (
     <ModalDialog
@@ -162,166 +190,171 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
       size="xl"
       testId="cloud-approval-gate"
       title="Suggest next steps"
-      description={`Choose which confirmed items from "${workspace.name}" may be sent to the cloud model, inspect the exact prompt, and approve before sending.`}
-    >
-      {/* Step 1: Deliberate Selection */}
-      <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <div>
-            <strong style={{ fontSize: 14 }}>1. Select confirmed items to include</strong>
-            <div className="field-hint">
-              Unconfirmed suggestions, rejected items, and unselected sources never enter this packet.
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
+      description="A cloud model can turn items you have confirmed into a short plan for your next session. You choose exactly what it sees. Your raw notes are never sent."
+      footer={
+        <>
+          <span className="modal-foot-note" role="status">
+            {statusLine}
+          </span>
+          <button type="button" className="btn btn--quiet" onClick={onClose}>
+            Close
+          </button>
+          {status === 'succeeded' ? (
             <button
               type="button"
-              className="btn btn-secondary"
-              style={{ minHeight: 30, padding: '4px 10px', fontSize: 12.5 }}
-              disabled={eligibleConfirmedRecords.length === 0 || isPending}
+              className="btn btn--primary"
+              onClick={() => {
+                onClose();
+                onViewInHandoff();
+              }}
+              data-testid="view-suggestions-btn"
+            >
+              See suggestions in Handoff
+            </button>
+          ) : isPending ? (
+            <button type="button" className="btn btn--danger" onClick={onCancelCloud} data-testid="cancel-cloud-btn">
+              Cancel request
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`btn ${approvalValid ? '' : 'btn--primary'}`}
+                disabled={nothingSelected || approving || approvalValid}
+                onClick={approve}
+                data-testid="approve-packet-btn"
+              >
+                {approvalValid ? 'Approved' : 'Approve this content'}
+              </button>
+              <button
+                type="button"
+                className={`btn ${approvalValid ? 'btn--primary' : ''}`}
+                disabled={!approvalValid || nothingSelected || !cloudConfigured || !online}
+                onClick={() => {
+                  setLocalError(null);
+                  void onSendToCloud();
+                }}
+                data-testid="send-approved-cloud-btn"
+              >
+                Send to cloud
+              </button>
+            </>
+          )}
+        </>
+      }
+    >
+      <section className="approval-step" aria-labelledby="approval-step-choose">
+        <div className="approval-step-head">
+          <div>
+            <h3 className="approval-step-title" id="approval-step-choose">
+              Choose what to send
+            </h3>
+            <p className="field-hint">
+              Only items you confirmed can be chosen. Nothing is selected for you. Suggestions,
+              rejected items and anything you leave unticked stay on this device.
+            </p>
+          </div>
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="btn"
+              disabled={eligibleRecords.length === 0 || isPending}
               onClick={() =>
-                onMutateCloudDraft((prev, eligibleIds) => ({
-                  ...prev,
-                  initialized: true,
-                  selectedRecordIds: [...eligibleIds],
-                }))
+                onMutateCloudDraft((prev) => ({ ...prev, selectedRecordIds: [...eligibleIds] }))
               }
               data-testid="cloud-select-all-btn"
             >
-              Select all confirmed ({eligibleConfirmedRecords.length})
+              Select all {eligibleRecords.length}
             </button>
             <button
               type="button"
-              className="btn btn-ghost"
-              style={{ minHeight: 30, padding: '4px 10px', fontSize: 12.5 }}
+              className="btn btn--quiet"
               disabled={cloudDraftState.selectedRecordIds.length === 0 || isPending}
-              onClick={() =>
-                onMutateCloudDraft((prev) => ({
-                  ...prev,
-                  initialized: true,
-                  selectedRecordIds: [],
-                }))
-              }
+              onClick={() => onMutateCloudDraft((prev) => ({ ...prev, selectedRecordIds: [] }))}
               data-testid="cloud-clear-selection-btn"
             >
-              Clear selection
+              Clear
             </button>
           </div>
         </div>
 
-        {eligibleConfirmedRecords.length === 0 ? (
-          <div className="callout-box">
-            No confirmed items with active sources yet. Confirm at least one decision, constraint, or task in Review first.
+        {eligibleRecords.length === 0 ? (
+          <div className="callout" data-testid="cloud-no-eligible-items">
+            There is nothing to send yet. Confirm at least one item in Review first.
           </div>
         ) : (
-          <div
-            style={{
-              maxHeight: 220,
-              overflowY: 'auto',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 'var(--radius-sm)',
-              background: 'var(--bg-app)',
-            }}
-          >
-            {eligibleConfirmedRecords.map((rec) => {
+          <div className="approval-list">
+            {eligibleRecords.map((rec) => {
               const checked = selectedSet.has(rec.id);
               const src = sourcesById.get(rec.sourceId);
               const override = cloudDraftState.itemOverrides[rec.id];
-              const isEditingThis = editingItemId === rec.id;
+              const isEditing = editingItemId === rec.id && checked;
+              const edited = Boolean(
+                override && (override.statement !== undefined || override.quotation !== undefined),
+              );
 
               return (
-                <div
-                  key={rec.id}
-                  style={{
-                    padding: '8px 12px',
-                    borderBottom: '1px solid var(--border-subtle)',
-                    background: checked ? 'var(--bg-surface)' : 'transparent',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: 8,
-                        cursor: 'pointer',
-                        flex: 1,
-                      }}
-                    >
+                <div key={rec.id} className={`approval-item ${checked ? 'approval-item--selected' : ''}`}>
+                  <div className="approval-item-row">
+                    <label className="check-row" style={{ flex: 1, minWidth: 0 }}>
                       <input
                         type="checkbox"
                         checked={checked}
                         disabled={isPending}
-                        onChange={() => toggleRecordSelection(rec.id)}
-                        style={{ marginTop: 3 }}
+                        onChange={() => toggleRecord(rec.id)}
                         data-testid={`cloud-select-record-${rec.id}`}
                       />
-                      <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                        <span style={{ fontSize: 13.5, fontWeight: 500 }}>
-                          {override?.statement ?? rec.statement}
-                        </span>
+                      <span className="approval-item-text">
+                        <span style={{ fontWeight: 500 }}>{override?.statement ?? rec.statement}</span>
                         <span className="field-hint">
-                          {formatRecordTypeLabel(rec.type)} · {src?.title ?? 'Source'}
+                          {formatRecordTypeLabel(rec.type)} from {src?.title ?? 'a source'}
+                          {edited ? ' (edited for sending)' : ''}
                         </span>
                       </span>
                     </label>
-
                     {checked && (
                       <button
                         type="button"
-                        className="btn btn-ghost"
-                        style={{ minHeight: 28, padding: '2px 8px', fontSize: 12 }}
-                        onClick={() =>
-                          setEditingItemId(isEditingThis ? null : rec.id)
-                        }
+                        className="btn btn--quiet"
+                        disabled={isPending}
+                        onClick={() => setEditingItemId(isEditing ? null : rec.id)}
                       >
-                        {isEditingThis ? 'Done editing' : 'Redact / edit'}
+                        {isEditing ? 'Done' : 'Edit for sending'}
                       </button>
                     )}
                   </div>
 
-                  {checked && isEditingThis && (
-                    <div
-                      style={{
-                        paddingLeft: 24,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                      }}
-                    >
-                      <div className="field-group">
+                  {isEditing && (
+                    <div className="approval-item-edit">
+                      <div className="field">
                         <label className="field-label" htmlFor={`pkt-stmt-${rec.id}`}>
-                          Outgoing statement
+                          Statement as sent
                         </label>
                         <input
                           id={`pkt-stmt-${rec.id}`}
                           type="text"
-                          className="text-input"
+                          className="input"
                           value={override?.statement ?? rec.statement}
-                          onChange={(e) =>
-                            updateItemOverride(rec.id, { statement: e.target.value })
-                          }
+                          onChange={(e) => updateOverride(rec.id, { statement: e.target.value })}
                         />
                       </div>
                       {cloudDraftState.includeQuotations && (
-                        <div className="field-group">
+                        <div className="field">
                           <label className="field-label" htmlFor={`pkt-quote-${rec.id}`}>
-                            Outgoing supporting quotation
+                            Quotation as sent
                           </label>
                           <textarea
                             id={`pkt-quote-${rec.id}`}
-                            className="textarea-input"
-                            style={{ minHeight: 64 }}
+                            className="textarea"
+                            style={{ minHeight: 60 }}
                             value={override?.quotation ?? rec.quotation}
-                            onChange={(e) =>
-                              updateItemOverride(rec.id, { quotation: e.target.value })
-                            }
+                            onChange={(e) => updateOverride(rec.id, { quotation: e.target.value })}
                           />
                         </div>
                       )}
+                      <span className="field-hint">
+                        Edits here change only what is sent. Your confirmed item stays as it is.
+                      </span>
                     </div>
                   )}
                 </div>
@@ -330,215 +363,195 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
           </div>
         )}
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, fontSize: 13 }}>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={cloudDraftState.includeSourceTitles}
-              disabled={isPending}
-              onChange={(e) =>
-                onMutateCloudDraft((prev) => ({
-                  ...prev,
-                  includeSourceTitles: e.target.checked,
-                }))
-              }
-            />
-            <span>Include source titles</span>
-          </label>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+        <div className="approval-options">
+          <label className="check-row">
             <input
               type="checkbox"
               checked={cloudDraftState.includeQuotations}
               disabled={isPending}
               onChange={(e) =>
-                onMutateCloudDraft((prev) => ({
-                  ...prev,
-                  includeQuotations: e.target.checked,
-                }))
+                onMutateCloudDraft((prev) => ({ ...prev, includeQuotations: e.target.checked }))
               }
+              data-testid="cloud-include-quotes-checkbox"
             />
-            <span>Include supporting quotations</span>
+            <span>Include the supporting quotations</span>
+          </label>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={cloudDraftState.includeSourceTitles}
+              disabled={isPending}
+              onChange={(e) =>
+                onMutateCloudDraft((prev) => ({ ...prev, includeSourceTitles: e.target.checked }))
+              }
+              data-testid="cloud-include-titles-checkbox"
+            />
+            <span>Include source titles</span>
           </label>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-          <div className="field-group">
-            <label className="field-label" htmlFor="packet-goal-input">
-              Outgoing project goal
-            </label>
-            <input
-              id="packet-goal-input"
-              type="text"
-              className="text-input"
-              disabled={isPending}
-              value={cloudDraftState.goalOverride}
-              onChange={(e) =>
-                onMutateCloudDraft((prev) => ({
-                  ...prev,
-                  goalOverride: e.target.value,
-                }))
-              }
-              data-testid="packet-goal-input"
-            />
-          </div>
+        <div className="field">
+          <label className="field-label" htmlFor="packet-goal-input">
+            Goal as sent
+          </label>
+          <input
+            id="packet-goal-input"
+            type="text"
+            className="input"
+            disabled={isPending}
+            value={cloudDraftState.goalOverride ?? workspace.goal}
+            onChange={(e) => onMutateCloudDraft((prev) => ({ ...prev, goalOverride: e.target.value }))}
+            data-testid="packet-goal-input"
+          />
+          {cloudDraftState.goalOverride !== null &&
+            cloudDraftState.goalOverride !== workspace.goal && (
+              <span className="field-hint">
+                Edited for sending only.{' '}
+                <button
+                  type="button"
+                  className="btn btn--link"
+                  onClick={() => onMutateCloudDraft((prev) => ({ ...prev, goalOverride: null }))}
+                >
+                  Use the project goal
+                </button>
+              </span>
+            )}
+        </div>
 
-          <div className="field-group">
-            <label className="field-label" htmlFor="packet-instructions-input">
-              Outgoing model instructions
+        <details className="details">
+          <summary>Instructions sent with it</summary>
+          <div className="field" style={{ marginTop: 8 }}>
+            <label className="sr-only" htmlFor="packet-instructions-input">
+              Instructions sent to the model
             </label>
-            <input
+            <textarea
               id="packet-instructions-input"
-              type="text"
-              className="text-input"
+              className="textarea"
               disabled={isPending}
               value={cloudDraftState.customInstructions}
               onChange={(e) =>
-                onMutateCloudDraft((prev) => ({
-                  ...prev,
-                  customInstructions: e.target.value,
-                }))
+                onMutateCloudDraft((prev) => ({ ...prev, customInstructions: e.target.value }))
               }
               data-testid="packet-instructions-input"
             />
+            {cloudDraftState.customInstructions !== DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS && (
+              <span className="field-hint">
+                <button
+                  type="button"
+                  className="btn btn--link"
+                  onClick={() =>
+                    onMutateCloudDraft((prev) => ({
+                      ...prev,
+                      customInstructions: DEFAULT_CLOUD_CONTINUATION_INSTRUCTIONS,
+                    }))
+                  }
+                >
+                  Restore the default instructions
+                </button>
+              </span>
+            )}
           </div>
-        </div>
+        </details>
       </section>
 
-      {/* Step 2: Inspect Exact Outgoing Content & Approve */}
-      <section style={{ display: 'flex', flexDirection: 'column', gap: 10, borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
-        <div>
-          <strong style={{ fontSize: 14 }}>This content will be sent to the cloud model.</strong>
-          <div className="field-hint">
-            Inspect the exact model-input prompt below before approving. Once transmitted to the cloud, data cannot be recalled.
+      <section className="approval-step" aria-labelledby="approval-step-read">
+        <div className="approval-step-head">
+          <div>
+            <h3 className="approval-step-title" id="approval-step-read">
+              This content will be sent to the cloud model.
+            </h3>
+            <p className="field-hint">
+              This is the complete text of the request, {exactPrompt.length.toLocaleString('en-US')}{' '}
+              characters, sent to {cloudModelName} through Firebase AI Logic. Once sent it cannot be
+              recalled.
+            </p>
           </div>
         </div>
 
+        <pre className="md-pre md-pre--inset" data-testid="exact-outgoing-prompt-preview" tabIndex={0}>
+          {exactPrompt}
+        </pre>
+
         {patternWarnings.length > 0 && (
-          <div className="callout-box callout-warning" data-testid="sensitive-pattern-warnings">
-            <strong>Assistive pattern check ({patternWarnings.length})</strong>
-            <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
-              {patternWarnings.map((w, i) => (
-                <li key={i}>{w.message}</li>
+          <div className="callout callout--warning" data-testid="sensitive-pattern-warnings">
+            <strong>Worth a second look</strong>
+            <ul>
+              {patternWarnings.map((w) => (
+                <li key={`${w.kind}-${w.matchPreview}`}>{w.message}</li>
               ))}
             </ul>
-            <span style={{ fontSize: 12 }}>
-              Pattern warnings highlight common emails, keys, and local URLs as a review aid; they do not guarantee complete redaction or anonymity.
+            <span>
+              This check only spots a few common patterns. It does not find everything sensitive and
+              it does not make the content anonymous. Read the text yourself before approving.
             </span>
           </div>
         )}
 
-        <pre
-          className="raw-markdown-pre"
-          style={{ maxHeight: 210, overflowY: 'auto' }}
-          data-testid="exact-outgoing-prompt-preview"
-        >
-          {exactRenderedPrompt}
-        </pre>
-
-        {/* Approval & Dispatch Status Feedback */}
-        <div
-          className={`callout-box ${
-            packetValidNow
-              ? ''
-              : editedSinceApproval
-                ? 'callout-warning'
-                : ''
-          }`}
-          data-testid="packet-approval-status"
-        >
-          {packetValidNow && cloudDraftState.approvedPacket ? (
-            <span>
-              <strong>Content approved</strong> · Bound to SHA-256{' '}
-              <code>{cloudDraftState.approvedPacket.packetHash.slice(0, 16)}…</code> ({outgoingDraft.items.length} item
-              {outgoingDraft.items.length === 1 ? '' : 's'}).
-            </span>
-          ) : editedSinceApproval ? (
-            <span>
-              <strong>Content changed. Review and approve again.</strong>
-            </span>
-          ) : (
-            <span>
-              Select confirmed items above and click <strong>Approve this content</strong> before sending.
-            </span>
-          )}
-        </div>
-
         {!cloudConfigured && (
-          <div className="callout-box callout-warning">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div className="callout callout--warning" data-testid="cloud-not-configured-callout">
+            <div className="callout-row">
               <span>
-                Firebase cloud credentials and App Check are not configured yet. You can still inspect and test approval locally, or configure credentials in Settings → Cloud.
+                {cloudConfigIssue ?? 'Cloud suggestions are not set up in this build.'} You can
+                still read and approve the content, but it cannot be sent.
               </span>
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn"
                 onClick={() => {
                   onClose();
                   onOpenCloudSettings();
                 }}
               >
-                Open Cloud settings
+                Open cloud settings
               </button>
             </div>
           </div>
         )}
 
-        {(localApprovalError || cloudDraftState.dispatchError) && (
-          <div className="callout-box callout-error" role="alert" data-testid="cloud-dispatch-error">
-            {localApprovalError ?? cloudDraftState.dispatchError}
+        {cloudConfigured && !online && (
+          <div className="callout callout--warning">
+            You are offline. The content can be sent when the connection is back. Review, handoff
+            and export keep working offline.
           </div>
         )}
 
-        {cloudDraftState.dispatchStatus === 'succeeded' && (
-          <div className="callout-box" style={{ background: 'var(--bg-selected)', borderColor: '#bfd3c7' }} data-testid="cloud-dispatch-success">
-            Suggestions received from the cloud model and kept separate from your confirmed decisions. Close this dialog to review them in Handoff.
+        {(localError || (status === 'failed' && cloudDraftState.dispatchError)) && (
+          <div className="callout callout--error" role="alert" data-testid="cloud-dispatch-error">
+            <strong>Nothing was added to your project.</strong>
+            <span>{localError ?? cloudDraftState.dispatchError}</span>
           </div>
         )}
 
-        <div className="modal-footer">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Close
-          </button>
+        {status === 'cancelled' && (
+          <div className="callout" role="status" data-testid="cloud-dispatch-cancelled">
+            {cloudDraftState.dispatchError ?? 'Request cancelled.'}
+          </div>
+        )}
 
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={outgoingDraft.items.length === 0 || isPending}
-            onClick={() => {
-              setLocalApprovalError(null);
-              void onApproveDraft().catch((err) => {
-                setLocalApprovalError(err instanceof Error ? err.message : String(err));
-              });
-            }}
-            data-testid="approve-packet-btn"
-          >
-            Approve this content
-          </button>
+        {isPending && (
+          <div className="callout callout--accent" role="status" data-testid="cloud-dispatch-pending">
+            The approved content was sent to the cloud model. Waiting for its reply.
+          </div>
+        )}
 
-          {isPending ? (
-            <button
-              type="button"
-              className="btn btn-danger"
-              onClick={onCancelCloud}
-              data-testid="cancel-cloud-btn"
-            >
-              Cancel request
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!packetValidNow || outgoingDraft.items.length === 0}
-              onClick={() => {
-                setLocalApprovalError(null);
-                void onSendToCloud();
-              }}
-              data-testid="send-approved-cloud-btn"
-            >
-              Send to cloud
-            </button>
-          )}
-        </div>
+        {status === 'succeeded' && (
+          <div className="callout callout--accent" role="status" data-testid="cloud-dispatch-success">
+            <strong>
+              {completedProposal?.observedInferenceSource === 'IN_CLOUD'
+                ? `Processed in the cloud by ${completedProposal.modelName}.`
+                : 'Suggestions received.'}
+            </strong>
+            <span>
+              {completedProposal
+                ? `${completedProposal.recommendedNextActions.length} suggested next step${completedProposal.recommendedNextActions.length === 1 ? '' : 's'} were added to Handoff as suggestions.`
+                : 'They were added to Handoff as suggestions.'}{' '}
+              Your confirmed items and tasks were not changed.
+              {completedProposal && completedProposal.rejectedReferenceCount > 0
+                ? ` ${completedProposal.rejectedReferenceCount} reference${completedProposal.rejectedReferenceCount === 1 ? '' : 's'} to items outside the approved content ${completedProposal.rejectedReferenceCount === 1 ? 'was' : 'were'} dropped.`
+                : ''}
+            </span>
+          </div>
+        )}
       </section>
     </ModalDialog>
   );

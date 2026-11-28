@@ -1,47 +1,70 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 
-export interface DropdownMenuItem {
-  readonly id: string;
-  readonly label: string;
-  readonly description?: string;
-  readonly danger?: boolean;
-  readonly disabled?: boolean;
-  readonly testId?: string;
-  readonly onSelect: () => void;
-}
+export type DropdownMenuEntry =
+  | {
+      readonly kind?: 'item';
+      readonly id: string;
+      readonly label: string;
+      readonly description?: string;
+      readonly danger?: boolean;
+      readonly disabled?: boolean;
+      /** When defined, the item shows a check column (checked or empty). */
+      readonly checked?: boolean;
+      readonly testId?: string;
+      readonly onSelect: () => void;
+    }
+  | { readonly kind: 'separator'; readonly id: string }
+  | { readonly kind: 'heading'; readonly id: string; readonly label: string };
 
 interface DropdownMenuProps {
-  readonly triggerLabel: React.ReactNode;
+  readonly trigger: React.ReactNode;
   readonly ariaLabel?: string;
-  readonly items: readonly DropdownMenuItem[];
+  readonly items: readonly DropdownMenuEntry[];
   readonly align?: 'left' | 'right';
-  readonly variant?: 'secondary' | 'ghost' | 'sidebar';
+  readonly direction?: 'down' | 'up';
+  /** Class for the trigger button. Defaults to a standard button. */
+  readonly triggerClassName?: string;
+  readonly block?: boolean;
   readonly showChevron?: boolean;
+  readonly disabled?: boolean;
   readonly testId?: string;
 }
 
+/**
+ * Button that opens a menu of real actions.
+ * Keyboard: Enter, Space or ArrowDown opens; arrows, Home and End move; Escape closes and
+ * returns focus to the button; Tab closes.
+ */
 export const DropdownMenu: React.FC<DropdownMenuProps> = ({
-  triggerLabel,
+  trigger,
   ariaLabel,
   items,
   align = 'right',
-  variant = 'secondary',
+  direction = 'down',
+  triggerClassName = 'btn',
+  block = false,
   showChevron = true,
+  disabled = false,
   testId,
 }) => {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const itemRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+
+  const actionable = items.filter(
+    (entry): entry is Extract<DropdownMenuEntry, { onSelect: () => void }> =>
+      (entry.kind === undefined || entry.kind === 'item') && !entry.disabled,
+  );
 
   useEffect(() => {
     if (!open) return;
 
-    const firstEnabledIndex = items.findIndex((i) => !i.disabled);
     const focusTimer = window.setTimeout(() => {
-      if (firstEnabledIndex >= 0) {
-        itemRefs.current[firstEnabledIndex]?.focus();
+      const first = actionable[0];
+      if (first) {
+        itemRefs.current.get(first.id)?.focus();
       }
     }, 0);
 
@@ -50,106 +73,127 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = ({
         setOpen(false);
       }
     };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-
     document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
     };
-  }, [items, open]);
+    // The item list is read when the menu opens; reopening picks up any change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
-  const moveFocus = (delta: number) => {
-    const enabledIndices = items
-      .map((item, idx) => (item.disabled ? -1 : idx))
-      .filter((idx) => idx >= 0);
-    if (enabledIndices.length === 0) return;
-    const currentIdx = itemRefs.current.findIndex((el) => el === document.activeElement);
-    const pos = enabledIndices.indexOf(currentIdx);
-    const nextPos =
-      pos === -1
+  const focusByOffset = (delta: number) => {
+    if (actionable.length === 0) return;
+    const currentIndex = actionable.findIndex(
+      (entry) => itemRefs.current.get(entry.id) === document.activeElement,
+    );
+    const nextIndex =
+      currentIndex === -1
         ? 0
-        : (pos + delta + enabledIndices.length) % enabledIndices.length;
-    itemRefs.current[enabledIndices[nextPos]!]?.focus();
+        : (currentIndex + delta + actionable.length) % actionable.length;
+    itemRefs.current.get(actionable[nextIndex]!.id)?.focus();
+  };
+
+  const closeAndRefocus = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
   };
 
   return (
-    <div ref={wrapRef} className="menu-container">
+    <div ref={wrapRef} className={`menu ${block ? 'menu--block' : ''}`}>
       <button
         ref={triggerRef}
         type="button"
-        className={
-          variant === 'sidebar'
-            ? 'sidebar-menu-trigger'
-            : `btn btn-${variant}`
-        }
+        className={triggerClassName}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={ariaLabel}
+        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && !open) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
         data-testid={testId}
       >
-        <span className="menu-trigger-text">{triggerLabel}</span>
+        <span className="menu-trigger-text">{trigger}</span>
         {showChevron && <ChevronDown size={14} aria-hidden="true" />}
       </button>
 
       {open && (
         <div
           role="menu"
-          className={`menu-popover menu-align-${align}`}
+          aria-label={ariaLabel}
+          className={`menu-popover menu-popover--${align} ${direction === 'up' ? 'menu-popover--up' : ''}`}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
-              moveFocus(1);
+              focusByOffset(1);
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
-              moveFocus(-1);
+              focusByOffset(-1);
             } else if (e.key === 'Home') {
               e.preventDefault();
-              const first = items.findIndex((i) => !i.disabled);
-              if (first >= 0) itemRefs.current[first]?.focus();
+              const first = actionable[0];
+              if (first) itemRefs.current.get(first.id)?.focus();
             } else if (e.key === 'End') {
               e.preventDefault();
-              for (let i = items.length - 1; i >= 0; i -= 1) {
-                if (!items[i]!.disabled) {
-                  itemRefs.current[i]?.focus();
-                  break;
-                }
-              }
+              const last = actionable[actionable.length - 1];
+              if (last) itemRefs.current.get(last.id)?.focus();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              closeAndRefocus();
+            } else if (e.key === 'Tab') {
+              setOpen(false);
             }
           }}
         >
-          {items.map((item, idx) => (
-            <button
-              key={item.id}
-              ref={(el) => {
-                itemRefs.current[idx] = el;
-              }}
-              type="button"
-              role="menuitem"
-              disabled={item.disabled}
-              className={`menu-item ${item.danger ? 'menu-item-danger' : ''}`}
-              data-testid={item.testId}
-              onClick={() => {
-                setOpen(false);
-                item.onSelect();
-              }}
-            >
-              <span className="menu-item-label">{item.label}</span>
-              {item.description && (
-                <span className="menu-item-desc">{item.description}</span>
-              )}
-            </button>
-          ))}
+          {items.map((entry) => {
+            if (entry.kind === 'separator') {
+              return <div key={entry.id} className="menu-sep" role="separator" />;
+            }
+            if (entry.kind === 'heading') {
+              return (
+                <div key={entry.id} className="menu-heading" role="presentation">
+                  {entry.label}
+                </div>
+              );
+            }
+            const isChoice = entry.checked !== undefined;
+            return (
+              <button
+                key={entry.id}
+                ref={(el) => {
+                  itemRefs.current.set(entry.id, el);
+                }}
+                type="button"
+                role={isChoice ? 'menuitemradio' : 'menuitem'}
+                aria-checked={isChoice ? entry.checked : undefined}
+                disabled={entry.disabled}
+                className={`menu-item ${entry.danger ? 'menu-item--danger' : ''}`}
+                data-testid={entry.testId}
+                onClick={() => {
+                  closeAndRefocus();
+                  entry.onSelect();
+                }}
+              >
+                <span className="menu-item-label">
+                  {isChoice && (
+                    <span className="menu-item-check" aria-hidden="true">
+                      {entry.checked ? <Check size={14} /> : null}
+                    </span>
+                  )}
+                  {entry.label}
+                </span>
+                {entry.description && (
+                  <span className="menu-item-desc">{entry.description}</span>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

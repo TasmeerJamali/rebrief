@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { verifyQuotationAgainstSource } from '../../domain/evidence';
+import { resolveQuotationAgainstSource } from '../../domain/evidence';
 import type {
   EvidenceRecordType,
   Source,
@@ -7,13 +7,14 @@ import type {
   TaskCompletionState,
 } from '../../domain/types';
 import { ModalDialog } from '../primitives/ModalDialog';
-import { QuoteMatchPill } from '../primitives/StatusBadges';
+import { QuoteStatus } from '../primitives/StatusBadges';
 
 interface ManualItemModalProps {
   readonly open: boolean;
   readonly activeSources: readonly Source[];
   readonly revisionsById: ReadonlyMap<string, SourceRevision>;
   readonly prefill?: { sourceId: string; quote: string } | null;
+  readonly reviewerName: string;
   readonly onClose: () => void;
   readonly onCreateItem: (params: {
     type: EvidenceRecordType;
@@ -26,11 +27,16 @@ interface ManualItemModalProps {
   }) => Promise<unknown>;
 }
 
+/**
+ * Adds an item by hand. This path needs no model at all, so review and handoff keep working on
+ * any browser and offline.
+ */
 export const ManualItemModal: React.FC<ManualItemModalProps> = ({
   open,
   activeSources,
   revisionsById,
   prefill,
+  reviewerName,
   onClose,
   onCreateItem,
 }) => {
@@ -44,6 +50,7 @@ export const ManualItemModal: React.FC<ManualItemModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const prefillKey = prefill ? `${prefill.sourceId}|${prefill.quote}` : '';
   useEffect(() => {
     if (!open) return;
     setError(null);
@@ -55,7 +62,9 @@ export const ManualItemModal: React.FC<ManualItemModalProps> = ({
     setConfirmImmediately(true);
     setSourceId(prefill?.sourceId ?? activeSources[0]?.id ?? '');
     setQuotation(prefill?.quote ?? '');
-  }, [activeSources, open, prefill]);
+    // Reset only when the dialog opens, not when upstream lists are re-created.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefillKey]);
 
   const selectedSource = activeSources.find((s) => s.id === sourceId);
   const currentRevision = selectedSource
@@ -64,7 +73,7 @@ export const ManualItemModal: React.FC<ManualItemModalProps> = ({
 
   const liveMatch = useMemo(() => {
     if (!currentRevision || !quotation.trim()) return null;
-    return verifyQuotationAgainstSource(currentRevision.content, quotation.trim());
+    return resolveQuotationAgainstSource(currentRevision.content, quotation).verification;
   }, [currentRevision, quotation]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -96,18 +105,34 @@ export const ManualItemModal: React.FC<ManualItemModalProps> = ({
       onClose={onClose}
       size="md"
       testId="manual-item-dialog"
-      title="Add item from source"
-      description="Create a decision, constraint, task, or open question linked to an active source."
+      title="Add item"
+      description="Record a decision, constraint, task or open question, and the passage it is based on."
+      footer={
+        <>
+          <button type="button" className="btn btn--quiet" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="manual-item-form"
+            className="btn btn--primary"
+            disabled={submitting || activeSources.length === 0 || !statement.trim()}
+            data-testid="submit-manual-item-btn"
+          >
+            {submitting ? 'Saving...' : confirmImmediately ? 'Add and confirm' : 'Add as suggestion'}
+          </button>
+        </>
+      }
     >
-      <form onSubmit={(e) => void handleSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr', gap: 10 }}>
-          <div className="field-group">
+      <form id="manual-item-form" className="form-stack" onSubmit={(e) => void handleSubmit(e)}>
+        <div className="form-grid-2" style={{ gridTemplateColumns: '160px minmax(0, 1fr)' }}>
+          <div className="field">
             <label className="field-label" htmlFor="manual-type-select">
               Type
             </label>
             <select
               id="manual-type-select"
-              className="select-input"
+              className="select"
               value={type}
               onChange={(e) => setType(e.target.value as EvidenceRecordType)}
               data-testid="manual-type-select"
@@ -118,14 +143,13 @@ export const ManualItemModal: React.FC<ManualItemModalProps> = ({
               <option value="question">Question</option>
             </select>
           </div>
-
-          <div className="field-group">
+          <div className="field">
             <label className="field-label" htmlFor="manual-source-select">
-              Supporting source
+              Source
             </label>
             <select
               id="manual-source-select"
-              className="select-input"
+              className="select"
               value={sourceId}
               onChange={(e) => setSourceId(e.target.value)}
               data-testid="manual-source-select"
@@ -139,47 +163,52 @@ export const ManualItemModal: React.FC<ManualItemModalProps> = ({
           </div>
         </div>
 
-        <div className="field-group">
+        <div className="field">
           <label className="field-label" htmlFor="manual-statement-input">
             Statement
           </label>
           <input
             id="manual-statement-input"
             type="text"
-            className="text-input"
-            placeholder="Short, specific summary of the decision, constraint, task, or question"
+            className="input"
+            placeholder="One short sentence in your own words"
             value={statement}
             onChange={(e) => setStatement(e.target.value)}
             data-testid="manual-statement-input"
+            data-autofocus
           />
         </div>
 
-        <div className="field-group">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="field">
+          <div className="callout-row">
             <label className="field-label" htmlFor="manual-quote-input">
-              Exact supporting quotation
+              Supporting quotation
             </label>
-            {liveMatch && <QuoteMatchPill status={liveMatch.status} />}
+            <span data-testid="manual-quote-status">
+              {liveMatch && <QuoteStatus status={liveMatch.status} />}
+            </span>
           </div>
           <textarea
             id="manual-quote-input"
-            className="textarea-input"
-            placeholder="Paste the exact supporting sentence or passage from the selected source"
+            className="textarea"
+            placeholder="Paste the exact sentence from the source"
             value={quotation}
             onChange={(e) => setQuotation(e.target.value)}
             data-testid="manual-quote-input"
           />
+          <span className="field-hint">
+            Optional. Without an exact quote the item is kept, marked "Quote not found".
+          </span>
         </div>
 
-        <div className="field-group">
+        <div className="field">
           <label className="field-label" htmlFor="manual-rationale-input">
-            Rationale (optional)
+            Why (optional)
           </label>
           <input
             id="manual-rationale-input"
             type="text"
-            className="text-input"
-            placeholder="Why this matters for the next session"
+            className="input"
             value={rationale}
             onChange={(e) => setRationale(e.target.value)}
             data-testid="manual-rationale-input"
@@ -187,52 +216,49 @@ export const ManualItemModal: React.FC<ManualItemModalProps> = ({
         </div>
 
         {type === 'task' && (
-          <div className="field-group">
+          <div className="field">
             <label className="field-label" htmlFor="manual-task-status">
-              Task completion status
+              Is it done?
             </label>
             <select
               id="manual-task-status"
-              className="select-input"
+              className="select"
               value={taskStatus}
               onChange={(e) => setTaskStatus(e.target.value as TaskCompletionState)}
+              data-testid="manual-task-status-select"
             >
               <option value="open">Open</option>
-              <option value="reported_complete">Reported complete (not confirmed)</option>
-              <option value="user_confirmed_complete">Confirmed complete by me</option>
+              <option value="reported_complete">Reported complete (the notes say so)</option>
+              <option value="user_confirmed_complete" disabled={!confirmImmediately}>
+                I confirm it is done
+              </option>
             </select>
           </div>
         )}
 
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, cursor: 'pointer' }}>
+        <label className="check-row">
           <input
             type="checkbox"
             checked={confirmImmediately}
-            onChange={(e) => setConfirmImmediately(e.target.checked)}
+            onChange={(e) => {
+              setConfirmImmediately(e.target.checked);
+              if (!e.target.checked && taskStatus === 'user_confirmed_complete') {
+                setTaskStatus('reported_complete');
+              }
+            }}
             data-testid="manual-confirm-checkbox"
           />
-          <span>Confirm as current project state now (uncheck to save as Suggested)</span>
+          <span>
+            Confirm it now as {reviewerName || 'the project owner'}. Untick to add it as a
+            suggestion to review later.
+          </span>
         </label>
 
         {error && (
-          <div className="callout-box callout-error" role="alert">
+          <div className="callout callout--error" role="alert" data-testid="manual-item-error">
             {error}
           </div>
         )}
-
-        <div className="modal-footer">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={submitting || activeSources.length === 0}
-            data-testid="submit-manual-item-btn"
-          >
-            {submitting ? 'Saving…' : 'Save item'}
-          </button>
-        </div>
       </form>
     </ModalDialog>
   );

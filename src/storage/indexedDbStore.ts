@@ -8,6 +8,7 @@ import type {
   Workspace,
 } from '../domain/types';
 import type { WorkspaceStateBundle } from '../domain/ledger';
+import { compareByCreation } from '../domain/crypto';
 
 export const REBRIEF_DB_NAME = 'rebrief_local_v1';
 export const REBRIEF_DB_VERSION = 2;
@@ -214,7 +215,9 @@ export async function listWorkspaces(): Promise<Workspace[]> {
   try {
     const db = await getDb();
     const all = await db.getAll('workspaces');
-    return all.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return all.sort((a, b) =>
+      a.updatedAt === b.updatedAt ? compareByCreation(b, a) : a.updatedAt < b.updatedAt ? 1 : -1,
+    );
   } catch (err) {
     if (err instanceof StorageFailureError) throw err;
     throw new StorageFailureError('Failed to read projects from IndexedDB.', err);
@@ -241,11 +244,12 @@ export async function loadWorkspaceBundle(
     // Defensive ownership guard: exclude any record/proposal without matching workspaceId
     const ownedProposals = scopedProposals.filter((p) => p.workspaceId === workspaceId);
 
-    sources.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    revisions.sort((a, b) => a.revisionNumber - b.revisionNumber);
-    records.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    snapshots.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    ownedProposals.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    // Creation order with a stable tiebreak, so lists never reshuffle after a reload.
+    sources.sort(compareByCreation);
+    revisions.sort((a, b) => a.revisionNumber - b.revisionNumber || compareByCreation(a, b));
+    records.sort(compareByCreation);
+    snapshots.sort((a, b) => compareByCreation(b, a));
+    ownedProposals.sort((a, b) => compareByCreation(b, a));
 
     return {
       workspace,

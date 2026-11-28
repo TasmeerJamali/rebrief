@@ -1,7 +1,11 @@
-// Offline application-shell Service Worker for Rebrief.
-// Precaches built static application-shell assets (HTML, CSS, JS, manifest, icon) during install
-// so first-visit offline reload works without an intermediate online reload.
-// NEVER intercepts or caches Firebase AI Logic, Gemini API, App Check, or reCAPTCHA requests.
+// Rebrief offline application-shell service worker.
+//
+// What it does: precaches the built shell (HTML, hashed JS/CSS, manifest, icon) at install time so
+// the app reloads offline on the very first visit, and serves those files cache-first afterwards.
+//
+// What it never does: it only ever handles same-origin GET requests for the shell. Model requests,
+// Firebase AI Logic, App Check token exchange and reCAPTCHA traffic are cross-origin and are left
+// entirely to the browser, so they are never intercepted, stored, or replayed from a cache.
 
 const CACHE_NAME = '__REBRIEF_CACHE_NAME__';
 const PRECACHE_URLS = [
@@ -12,44 +16,35 @@ const PRECACHE_URLS = [
   /* __REBRIEF_BUILT_ASSETS__ */
 ];
 
-const NEVER_CACHE_HOST_PATTERNS = [
-  'googleapis.com',
-  'firebasevertexai.googleapis.com',
-  'firebaseappcheck.googleapis.com',
-  'firebaseinstallations.googleapis.com',
-  'generativelanguage.googleapis.com',
-  'aiplatform.googleapis.com',
-  'google.com',
-  'gstatic.com',
-  'recaptcha.net',
-];
+const CACHE_PREFIX = 'rebrief-shell-';
+const NAVIGATION_NETWORK_TIMEOUT_MS = 4000;
+
+// `Vary: Origin` (dev preview) or `Vary: Accept-Encoding` (static hosts) must not turn a precached
+// shell file into a cache miss when the page requests it with slightly different headers.
+const MATCH_OPTIONS = { ignoreVary: true };
 
 function resolveCacheName() {
-  return CACHE_NAME.includes('__REBRIEF_CACHE_NAME__') ? 'rebrief-shell-dev-v2' : CACHE_NAME;
+  return CACHE_NAME.indexOf('__REBRIEF_CACHE_NAME') === 0 ? `${CACHE_PREFIX}dev` : CACHE_NAME;
 }
 
-function isBlockedFromCache(url) {
+function isShellRequest(url) {
   if (url.origin !== self.location.origin) {
-    return true;
+    return false;
   }
-  const host = url.hostname.toLowerCase();
-  if (NEVER_CACHE_HOST_PATTERNS.some((pattern) => host.includes(pattern))) {
-    return true;
-  }
+  // Reserved hosting/config paths and the worker script itself always go to the network.
   if (url.pathname.startsWith('/__/') || url.pathname.startsWith('/api/')) {
-    return true;
+    return false;
   }
   if (url.pathname === '/sw.js') {
-    return true;
+    return false;
   }
-  return false;
+  return true;
 }
 
 self.addEventListener('install', (event) => {
-  const activeCacheName = resolveCacheName();
   event.waitUntil(
     caches
-      .open(activeCacheName)
+      .open(resolveCacheName())
       .then((cache) => cache.addAll(PRECACHE_URLS))
       .then(() => self.skipWaiting()),
   );
@@ -63,7 +58,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith('rebrief-shell-') && key !== activeCacheName)
+            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== activeCacheName)
             .map((key) => caches.delete(key)),
         ),
       )
@@ -71,57 +66,55 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
+async function matchShell(requestOrUrl) {
+  const cache = await caches.open(resolveCacheName());
+  return cache.match(requestOrUrl, MATCH_OPTIONS);
+}
+
+async function networkFirstNavigation(request) {
+  const cachedShell = () => matchShell('/index.html');
+  try {
+    const response = await Promise.race([
+      fetch(request),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('navigation-timeout')), NAVIGATION_NETWORK_TIMEOUT_MS),
+      ),
+    ]);
+    if (response && response.ok && response.type === 'basic') {
+      const copy = response.clone();
+      caches.open(resolveCacheName()).then((cache) => cache.put('/index.html', copy));
+    }
+    return response;
+  } catch (err) {
+    return (await cachedShell()) || Response.error();
   }
-});
+}
+
+async function cacheFirstAsset(request) {
+  const cached = await matchShell(request);
+  if (cached) {
+    return cached;
+  }
+  const response = await fetch(request);
+  if (response && response.ok && response.type === 'basic') {
+    const copy = response.clone();
+    caches.open(resolveCacheName()).then((cache) => cache.put(request, copy));
+  }
+  return response;
+}
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') {
     return;
   }
-
   const url = new URL(request.url);
-  if (isBlockedFromCache(url)) {
+  if (!isShellRequest(url)) {
     return;
   }
-
-  const activeCacheName = resolveCacheName();
-
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            const clone = response.clone();
-            caches.open(activeCacheName).then((cache) => cache.put('/index.html', clone));
-          }
-          return response;
-        })
-        .catch(async () => {
-          const cached =
-            (await caches.match('/index.html', { cacheName: activeCacheName })) ||
-            (await caches.match('/index.html'));
-          return cached || Response.error();
-        }),
-    );
+    event.respondWith(networkFirstNavigation(request));
     return;
   }
-
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) {
-        return cached;
-      }
-      return fetch(request).then((response) => {
-        if (response && response.ok && response.type === 'basic') {
-          const clone = response.clone();
-          caches.open(activeCacheName).then((cache) => cache.put(request, clone));
-        }
-        return response;
-      });
-    }),
-  );
+  event.respondWith(cacheFirstAsset(request));
 });
