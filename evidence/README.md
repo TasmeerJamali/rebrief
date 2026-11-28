@@ -45,7 +45,7 @@ Two screenshots from the real run are in [`real-chrome/`](./real-chrome/).
 
 ### What these runs changed in the code
 
-The real model's mistakes on the sample notes led to five plain text rules that now run after the
+The real model's mistakes on the sample notes led to plain text rules that now run after the
 model answers (see `src/domain/evidence.ts`):
 
 - a "question" must quote a passage that asks something or marks it as open;
@@ -54,6 +54,10 @@ model answers (see `src/domain/evidence.ts`):
 - a bare "it exists" or "it is finished" sentence is filed as a task that is reported complete,
   never as a decision;
 - no suggestion is built on a passage the notes label as private.
+
+These rules were tightened again after the last real run (negated sentences such as "is not
+finished" are no longer read as completion, and a suggestion that repeats private wording while
+quoting something else is not offered). Those changes are covered by unit tests only.
 
 ### What these runs do not show
 
@@ -75,7 +79,7 @@ run on the final commit of the branch (see the pull request).
 | Suite | What is real | What is replaced by a stand-in |
 | --- | --- | --- |
 | Unit tests (Vitest, jsdom) | The app's own logic, storage on an in-memory IndexedDB, and the real Firebase AI Logic SDK build that ships | Chrome's `LanguageModel` and `fetch`. No model, no Google server. |
-| Browser tests 01, 02, 05, 06 | Production build in Chrome, real service worker, real downloads, real offline mode | Nothing. No model is involved. |
+| Browser tests 01, 02, 05, 06, 07 | Production build in Chrome, real service worker, real downloads, real offline mode, two tabs | Nothing. No model is involved. |
 | Browser test 03 | Production build, real Firebase AI Logic SDK in `ONLY_ON_DEVICE` mode, real offline mode | Chrome's `LanguageModel` is a scripted stand-in. |
 | Browser test 04 | Production build, real Firebase SDK (App Check, then AI Logic in `ONLY_IN_CLOUD` mode) | reCAPTCHA, the App Check token exchange and the Gemini endpoint are answered by the test. Every other outbound request is blocked. |
 | Bundle check | A real production build with a marker debug token in the environment | Nothing. It fails if the marker is in the output. |
@@ -89,6 +93,15 @@ at a time, to see whether a test notices. In the first pass 12 of 17 breakages w
 1 was a real gap: nothing noticed when a response with an unexpected inference source was let
 through. A test file was added for it. A second pass of 10 breakages, including those five in
 their stronger form, was caught in full.
+
+An independent review of the whole branch was run on November 28, 2026 by a separate reviewer
+that was given the code and the promises, not the author's conclusions. It reported 11 findings.
+Ten were reproduced with a failing test and fixed, among them: a second tab with an older copy
+could overwrite newer work, a held shortcut key confirmed several items, the approval was not
+re-checked at the moment of transmitting, a failed save could leave part of itself behind, and
+the request counter in diagnostics could report zero in a long session. One needed no change: it
+concerned item text quoted in a message shown only on screen. A further suspicion from the same
+review, that note text could add headings to exported Markdown, was confirmed and fixed.
 
 ## 3. Screenshots
 

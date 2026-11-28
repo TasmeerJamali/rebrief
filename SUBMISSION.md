@@ -85,6 +85,7 @@ The split between device and cloud is a privacy boundary, not a speed trick.
 | Job | Mode | Why |
 | --- | --- | --- |
 | Reading raw notes | Firebase AI Logic, `ONLY_ON_DEVICE` | Raw notes contain scratch and private details. They are never given to a mode that may answer from the cloud. Works with no connection. |
+| What can leave | Nothing, until the user approves it | Only the items the user ticks and, unless left out, the sentences they quote. The exact text is shown first. |
 | Suggesting next steps | Firebase AI Logic, `ONLY_IN_CLOUD`, with App Check | Planning across several confirmed items benefits from a larger model, and by then the user has approved the exact text. |
 
 `PREFER_ON_DEVICE` and `PREFER_IN_CLOUD` are not used anywhere. If the on-device model is not
@@ -98,7 +99,7 @@ Around the two calls:
 - Before the cloud call the app asks App Check for a token. If none is issued, the approved
   text is not sent at all.
 - The approved text is frozen and hashed. Editing it, or changing the items behind it, cancels
-  the approval.
+  the approval. This is checked again at the last moment before the text is transmitted.
 - The cloud reply is validated: any suggestion that cites an item outside the approved text is
   dropped.
 - A reply that arrives late stays with the project that asked for it.
@@ -108,8 +109,8 @@ Around the two calls:
 React 19, TypeScript and Vite. Firebase JS SDK 13.4.0 for Firebase AI Logic and App Check;
 Firebase Hosting for deployment. IndexedDB for storage, with immutable, SHA-256-hashed source
 revisions. A small service worker for the offline app shell. All rules live in plain functions
-under `src/domain/` with no UI dependency, which is what makes them testable: 123 unit tests and
-17 browser tests on the production build.
+under `src/domain/` with no UI dependency, which is what makes them testable: 135 unit tests and
+20 browser tests on the production build.
 
 ## Challenges
 
@@ -129,6 +130,11 @@ under `src/domain/` with no UI dependency, which is what makes them testable: 12
   while its click was still being handled. Only a test in a real browser could catch it.
 - **A debug token that could have shipped.** A token left in `.env.local` was being copied into
   production builds. The build now removes it and fails if the token text is found in its output.
+- **A second pair of eyes.** An independent review of the branch before merging found more: a
+  second tab holding an older copy could overwrite newer work, a held shortcut key confirmed item
+  after item, the offline copy of the app could be replaced by one of its own files, and a note
+  could add headings of its own to the exported handoff. Each was reproduced with a test first
+  and then fixed.
 
 ## What I am proud of
 

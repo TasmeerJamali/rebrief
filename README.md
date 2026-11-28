@@ -10,13 +10,14 @@ goes along for the ride.
 Rebrief turns those notes into a short handoff you can trust, and makes you look at what changed
 before you rely on it.
 
-- It reads your notes with the model built into Chrome. The notes stay on your device.
+- It reads your notes with the model built into Chrome, on your device.
 - Everything it finds is a suggestion until you confirm it, and each one shows the exact sentence
   it came from.
 - When a note changes, the items that relied on it go back to review, and any saved handoff says
   it is stale.
 - A cloud model can suggest next steps, but only from text you have read and approved, word for
-  word.
+  word: the items you pick and, unless you leave them out, the sentences they quote. Nothing else
+  from your notes is sent.
 
 Built for the Firebase #BuildHybridAI 2026 hackathon with Firebase AI Logic, Firebase App Check
 and Firebase Hosting.
@@ -71,7 +72,7 @@ The split is the product, not a fallback.
 
 | Job | Where it runs | Why there |
 | --- | --- | --- |
-| Reading raw notes and proposing items | On the device, Firebase AI Logic `InferenceMode.ONLY_ON_DEVICE` | Raw notes hold scratch, internal addresses and half-formed ideas. They should not leave. It also works with no connection and costs nothing per request. |
+| Reading raw notes and proposing items | On the device, Firebase AI Logic `InferenceMode.ONLY_ON_DEVICE` | Raw notes hold scratch, internal addresses and half-formed ideas. Nothing from them should leave unless you approved that exact sentence. It also works with no connection and costs nothing per request. |
 | Suggesting next steps across confirmed items | In the cloud, Firebase AI Logic `InferenceMode.ONLY_IN_CLOUD`, with App Check | Planning across several items benefits from a larger model. By then a person has confirmed the items and approved the exact text. |
 
 Rebrief never uses `PREFER_ON_DEVICE` or `PREFER_IN_CLOUD`. Those modes may answer from the other
@@ -117,14 +118,16 @@ on the mode alone:
 | --- | --- | --- |
 | Raw notes are only ever read on the device. If that is not possible, nothing is read anywhere else. | The three guards above, in `src/ai/onDeviceExtractor.ts` and `src/ai/firebaseRuntime.ts` | `ai-runtime.test.ts`, `inference-source-check.test.ts`, browser test 03 (every outbound request blocked and counted: zero) |
 | A model never confirms anything. | Every extracted item is created as a suggestion. A model's "confirmed complete" is reduced to open. | `evidence-validation.test.ts`, browser test 03 |
-| A model's label must be supported by the words it quotes. | Five text rules run after the model answers (question, completion, private passages). See [evidence/README.md](evidence/README.md). | `evidence-validation.test.ts` |
+| A model's label must be supported by the words it quotes. | Text rules run after the model answers: a question must quote a question, "reported complete" must quote a report of completion (and not a negated one), and nothing is offered that quotes or repeats a passage the notes label as private. See [evidence/README.md](evidence/README.md). | `evidence-validation.test.ts` |
 | A newer note does not replace an approved decision by being newer. | There is no date-based rule anywhere. Replacing takes an explicit choice in the comparison view. | `ledger-authority.test.ts`, browser tests 01 and 02 |
 | An item cannot be confirmed on evidence that was deleted or replaced. | `acceptEvidenceRecord` requires an active source at its current revision. | `ledger-authority.test.ts`, browser test 02 |
 | A handoff the project has moved past is never shown or exported as current. | Freshness is worked out live from the project every time, never read from a stored flag. | `freshness.test.ts`, browser tests 01 and 02 |
-| The cloud receives exactly the approved text and nothing else. | The cloud module accepts only a frozen approval packet and sends its rendered text. Any edit, and any change to the items behind it, cancels the approval. | `cloud-approval.test.ts`, browser test 04 (request body compared character for character) |
+| The cloud receives exactly the approved text and nothing else. | The cloud module accepts only a frozen approval packet and sends its rendered text. Any edit, and any change to the items behind it, cancels the approval. This is checked before each attempt and again at the last moment before the text is transmitted. | `cloud-approval.test.ts`, `ai-runtime.test.ts`, browser test 04 (request body compared character for character) |
 | Without an App Check token, the approved text is not sent at all. | Attestation is requested first; the model request is made only if a token was issued. | `ai-runtime.test.ts`, browser test 04 |
 | Cloud suggestions stay with the project that asked, and never count as decisions. | Suggestions carry their project and the state they were based on. Saving one into another project is refused by storage. | `storage.test.ts`, `controller.test.tsx`, browser test 04 |
 | The app reloads and exports with no connection, from the first visit. | A service worker precaches the built files, fonts included. | Browser test 01 |
+| Work saved in one tab cannot be undone by another tab that holds an older copy. | A save is accepted only if storage still holds the copy it started from, and a whole save succeeds or fails as one. Tabs tell each other about saves. | `storage.test.ts`, `controller.test.tsx`, browser test 07 |
+| Text from notes cannot add headings or list items to an exported handoff. | Every exported value is written on a single line. | `freshness.test.ts` |
 | Text from notes or models is shown as text, never run. | React text nodes only. No `dangerouslySetInnerHTML` anywhere. | `app-ui.test.tsx`, browser test 05 |
 | An App Check debug token cannot ship in a production build. | The variable is removed at build time, and the build fails if the token text is found in its output. | `npm run check:bundle` |
 
@@ -183,13 +186,14 @@ point at a different one.
 
 | Suite | Tests | What is real | What is a stand-in |
 | --- | --- | --- | --- |
-| Unit | 123 | App logic, storage (in-memory IndexedDB), the Firebase AI Logic SDK build that ships | Chrome's `LanguageModel`, `fetch` |
-| Browser 01 own notes, offline | 1 | Production build, service worker, offline mode, file downloads | Nothing. No model involved |
+| Unit | 135 | App logic, storage (in-memory IndexedDB), the Firebase AI Logic SDK build that ships | Chrome's `LanguageModel`, `fetch` |
+| Browser 01 own notes, offline | 2 | Production build, service worker, offline mode, file downloads | Nothing. No model involved |
 | Browser 02 sample change review | 1 | Same | Nothing. No model involved |
 | Browser 03 on-device path, including a model that needs a download first | 4 | Same, plus Firebase AI Logic in `ONLY_ON_DEVICE` | Chrome's `LanguageModel` is scripted |
 | Browser 04 cloud path | 3 | Same, plus App Check and Firebase AI Logic in `ONLY_IN_CLOUD` | reCAPTCHA, the App Check exchange and the Gemini endpoint are answered by the test. All other outbound requests are blocked |
 | Browser 05 input, hostile text, keyboard | 4 | Same | Nothing. No model involved |
 | Browser 06 layout at four sizes | 4 | Same | Nothing. No model involved |
+| Browser 07 two tabs on one project | 2 | Same, two pages in one browser | Nothing. No model involved |
 
 Synthetic tests show how the app treats what a model returns and what it would transmit. They are
 not evidence that a real model ran. Real runs are listed in [evidence/README.md](evidence/README.md).
@@ -220,7 +224,10 @@ not evidence that a real model ran. Real runs are listed in [evidence/README.md]
 - *Quote found* means the words are in the stored note. It does not mean they are true or were
   approved.
 - The private-passage rule only sees labels in the notes such as "Private:" or
-  "do not share:". It does not detect sensitive content that carries no label.
+  "do not share:". It does not detect sensitive content that carries no label, and it compares
+  wording, so a model that restates a private line in entirely different words is not caught.
+  In a note that has a private part, a suggestion whose quotation is not found word for word is
+  not offered at all.
 - The check for emails, keys and private addresses in outgoing text spots a few common patterns.
   It is a prompt to look again, not anonymization.
 - Text only: pasted text, `.txt`, `.md`. Five sources of 20,000 characters per project.

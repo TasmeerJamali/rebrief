@@ -1,7 +1,7 @@
 # Rebrief: demo video script
 
 Running time: **2 minutes 50 seconds** (170 s). The hackathon limit is 3 minutes.
-Narration: about 320 words.
+Narration: about 335 words.
 
 Everything shown must be real. Do not use the pre-written sample review in the video, do not
 edit a result into place, and if a wait is shortened in editing, put "sped up" on screen.
@@ -72,7 +72,7 @@ and the three choices under "Is this task done?".
 > The notes say a component exists. Rebrief files that as reported complete. Only I can confirm
 > that a task is done.
 
-### 5. The cloud sees only what I approve (1:24 to 1:58)
+### 5. The cloud sees only what I approve (1:24 to 2:00)
 
 **Do:** Switch Wi-Fi on. Go to **Handoff** and choose **Save handoff**. Choose
 **Suggest next steps**. Tick three items. Scroll the box under "This content will be sent to the
@@ -80,11 +80,12 @@ cloud model." Choose **Approve this content**, then **Send to cloud**. When it s
 the cloud by ...", choose **See suggestions in Handoff**.
 
 > Wi-Fi back on. For next steps I want a larger model, so this part runs in the cloud, but only
-> on what I choose. Nothing is selected for me. This is the exact text that will be sent. My raw
-> notes and the private scratch are not in it. I approve it, and it goes through Firebase AI
-> Logic with App Check. The reply comes back as suggestions, kept apart from my decisions.
+> on what I choose. Nothing is selected for me. This is the exact text that will be sent: the
+> items I ticked and the sentences they quote. The rest of my notes, and the private scratch, are
+> not in it. I approve it, and it goes through Firebase AI Logic with App Check. The reply comes
+> back as suggestions, kept apart from my decisions.
 
-### 6. Change review (1:58 to 2:38)
+### 6. Change review (2:00 to 2:38)
 
 **Do:** Go to **Sources**, open note B, choose **... > Replace with a new revision**, then
 **Use the sample revision 2** and **Save new revision**. Review opens with "Source changed".
@@ -114,10 +115,10 @@ choose **Save and confirm**. Go to **Handoff**, choose **Save a new handoff**, t
 | 2. Read on the device | 28 s | 49 |
 | 3. Evidence and comparison | 28 s | 50 |
 | 4. Reported is not done | 12 s | 21 |
-| 5. Cloud with approval | 34 s | 73 |
-| 6. Change review | 40 s | 71 |
+| 5. Cloud with approval | 36 s | 84 |
+| 6. Change review | 38 s | 71 |
 | 7. Close | 12 s | 21 |
-| **Total** | **170 s** | **323** |
+| **Total** | **170 s** | **334** |
 
 ## If something goes differently on camera
 
