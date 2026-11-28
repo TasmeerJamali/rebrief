@@ -109,7 +109,7 @@ React 19, TypeScript and Vite. Firebase JS SDK 13.4.0 for Firebase AI Logic and 
 Firebase Hosting for deployment. IndexedDB for storage, with immutable, SHA-256-hashed source
 revisions. A small service worker for the offline app shell. All rules live in plain functions
 under `src/domain/` with no UI dependency, which is what makes them testable: 123 unit tests and
-16 browser tests on the production build.
+17 browser tests on the production build.
 
 ## Challenges
 

@@ -135,10 +135,10 @@ export interface SyntheticModelCall {
 export async function installSyntheticOnDeviceModel(
   page: Page,
   repliesByNotesTitle: Record<string, unknown>,
-  options: { availability?: string; delayMs?: number } = {},
+  options: { availability?: string; delayMs?: number; needsDownload?: boolean } = {},
 ): Promise<void> {
   await page.addInitScript(
-    ({ replies, availability, delayMs }) => {
+    ({ replies, availability, delayMs, needsDownload }) => {
       const calls: unknown[] = [];
       Object.defineProperty(window, '__syntheticModelCalls', { value: calls, configurable: true });
       const selfTestReply = JSON.stringify({
@@ -147,9 +147,26 @@ export async function installSyntheticOnDeviceModel(
           'Approved platform note: build the desktop Chrome web app first so raw notes stay in browser storage.',
       });
       type Message = { content: { value: string }[] };
+      // With needsDownload, the stand-in behaves like a model that has to be downloaded first:
+      // it reports "downloadable" until a create() call with a progress monitor has finished.
+      let downloaded = !needsDownload;
       const stub = {
-        availability: async () => availability,
-        create: async (createOptions?: { initialPrompts?: Message[] }) => {
+        availability: async () => (downloaded ? availability : 'downloadable'),
+        create: async (createOptions?: {
+          initialPrompts?: Message[];
+          monitor?: (target: EventTarget) => void;
+        }) => {
+          if (!downloaded) {
+            const target = new EventTarget();
+            createOptions?.monitor?.(target);
+            for (const loaded of [0.25, 0.6, 1]) {
+              await new Promise((resolve) => setTimeout(resolve, 150));
+              const event = new Event('downloadprogress') as Event & { loaded: number };
+              event.loaded = loaded;
+              target.dispatchEvent(event);
+            }
+            downloaded = true;
+          }
           const system = createOptions?.initialPrompts?.[0]?.content?.[0]?.value ?? '';
           return {
             prompt: async (contents: Message[], promptOptions?: { responseConstraint?: unknown }) => {
@@ -185,6 +202,7 @@ export async function installSyntheticOnDeviceModel(
       replies: repliesByNotesTitle,
       availability: options.availability ?? 'available',
       delayMs: options.delayMs ?? 0,
+      needsDownload: options.needsDownload ?? false,
     },
   );
 }

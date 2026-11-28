@@ -278,3 +278,43 @@ test('synthetic on-device model reported as unavailable: suggestions are off, th
   expect(await readSyntheticModelCalls(page)).toEqual([]);
   expect(net.external.map((r) => r.url)).toEqual([]);
 });
+
+test('synthetic on-device model that needs a download first: the app asks for an explicit click, shows progress, then offers suggestions', async ({
+  context,
+  page,
+}) => {
+  const net = await guardNetwork(context);
+  await installSyntheticOnDeviceModel(page, SCRIPTED_REPLIES, { needsDownload: true });
+  await page.goto('/');
+  await addNotes(page, PLAN_TITLE, PLAN_NOTES);
+
+  // Not ready yet: reading is not offered, preparing is, and nothing has been asked of the model.
+  await expect(page.locator('[data-testid^="extract-source-btn-"]')).toHaveCount(0);
+  const prepare = page.getByTestId('contextual-prepare-ai-btn');
+  await expect(prepare).toHaveText('Prepare on-device AI');
+  await page.getByTestId('nav-settings-btn').click();
+  await expect(page.getByTestId('local-availability-status')).toHaveText(
+    'Needs a one-time download before first use.',
+  );
+  expect(await readSyntheticModelCalls(page)).toEqual([]);
+
+  // The download starts from a click, and the result is stated without overclaiming.
+  await page.getByTestId('prepare-local-ai-btn').click();
+  await expect(page.getByTestId('global-status-banner')).toContainText(
+    'The on-device model is ready. Nothing has been analyzed yet.',
+  );
+  await expect(page.getByTestId('local-availability-status')).toHaveText(
+    'Ready. The model is downloaded and can be used.',
+  );
+  await expect(page.getByTestId('observed-local-execution-status')).toContainText(
+    'No completed run yet.',
+  );
+
+  // Now reading is offered and works.
+  await page.getByTestId('nav-sources-btn').click();
+  await page.locator('[data-testid^="extract-source-btn-"]').click();
+  await expect(page.getByTestId('global-status-banner')).toContainText(
+    'Processed on this device. 4 suggestions from 1 source added for your review.',
+  );
+  expect(net.external.map((r) => r.url)).toEqual([]);
+});

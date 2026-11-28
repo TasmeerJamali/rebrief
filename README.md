@@ -186,7 +186,7 @@ point at a different one.
 | Unit | 123 | App logic, storage (in-memory IndexedDB), the Firebase AI Logic SDK build that ships | Chrome's `LanguageModel`, `fetch` |
 | Browser 01 own notes, offline | 1 | Production build, service worker, offline mode, file downloads | Nothing. No model involved |
 | Browser 02 sample change review | 1 | Same | Nothing. No model involved |
-| Browser 03 on-device path | 3 | Same, plus Firebase AI Logic in `ONLY_ON_DEVICE` | Chrome's `LanguageModel` is scripted |
+| Browser 03 on-device path, including a model that needs a download first | 4 | Same, plus Firebase AI Logic in `ONLY_ON_DEVICE` | Chrome's `LanguageModel` is scripted |
 | Browser 04 cloud path | 3 | Same, plus App Check and Firebase AI Logic in `ONLY_IN_CLOUD` | reCAPTCHA, the App Check exchange and the Gemini endpoint are answered by the test. All other outbound requests are blocked |
 | Browser 05 input, hostile text, keyboard | 4 | Same | Nothing. No model involved |
 | Browser 06 layout at four sizes | 4 | Same | Nothing. No model involved |
