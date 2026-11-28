@@ -75,6 +75,11 @@ The split is the product, not a fallback.
 | Reading raw notes and proposing items | On the device, Firebase AI Logic `InferenceMode.ONLY_ON_DEVICE` | Raw notes hold scratch, internal addresses and half-formed ideas. Nothing from them should leave unless you approved that exact sentence. It also works with no connection and costs nothing per request. |
 | Suggesting next steps across confirmed items | In the cloud, Firebase AI Logic `InferenceMode.ONLY_IN_CLOUD`, with App Check | Planning across several items benefits from a larger model. By then a person has confirmed the items and approved the exact text. |
 
+**Cloud data use:** The default cloud setup uses unpaid Gemini Developer API services. Google uses
+approved content and replies for product improvement; human review may apply. Use public or
+fictional content only. Paid projects follow different
+[data-use terms](https://aistudio.google.com/docs/terms).
+
 Rebrief never uses `PREFER_ON_DEVICE` or `PREFER_IN_CLOUD`. Those modes may answer from the other
 side, which for raw notes would be a privacy bug and for approved text would make "what was sent
 where" unknowable.

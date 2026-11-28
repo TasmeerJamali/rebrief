@@ -35,6 +35,15 @@ value that must stay private is the App Check **debug token** (step 5).
    in the project. **Do not copy it into this app or the repository**; Firebase AI Logic uses it
    on the server side.
 
+The no-billing setup above uses Unpaid Services. Review
+[Google's terms](https://aistudio.google.com/docs/terms) before enabling cloud suggestions: prompts
+and replies are used for product improvement and may receive human review. Do not submit sensitive,
+confidential or personal information. Paid-service data handling differs.
+
+**Regional availability:** Google requires Paid Services when making API clients available to users
+in the European Economic Area, United Kingdom or Switzerland. This unpaid setup does not satisfy
+that requirement.
+
 Docs: <https://firebase.google.com/docs/ai-logic/get-started?platform=web>
 
 ## 3. Set up App Check with reCAPTCHA Enterprise
