@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  findPrivateMarkedRanges,
   MalformedModelOutputError,
   resolveQuotationAgainstSource,
   validateExtractedCandidates,
@@ -444,6 +445,116 @@ describe('validating extracted candidates', () => {
     ]);
     expect(result.diagnostics.filter((d) => /does not report completion/.test(d))).toHaveLength(2);
     expect(result.diagnostics.filter((d) => /filed as a question/.test(d))).toHaveLength(1);
+  });
+
+  it('does not read a negated sentence as a report of completion', async () => {
+    const project = await makeProject([
+      {
+        title: 'Status',
+        content: [
+          'No staging environment exists yet.',
+          'The parser is not finished.',
+          'The importer has not been merged.',
+          'Nothing is deployed without a review.',
+          'The exporter is finished.',
+        ].join('\n'),
+      },
+    ]);
+    const source = project.sources[0]!;
+    const result = validateExtractedCandidates({
+      workspaceId: project.workspace.id,
+      source,
+      revision: revisionOf(project, source),
+      rawJsonText: JSON.stringify({
+        candidates: [
+          // A constraint that happens to contain "exists": it must stay a constraint.
+          { type: 'constraint', statement: 'There is no staging environment yet.', quotation: 'No staging environment exists yet.' },
+          // The model called unfinished work "reported complete".
+          { type: 'task', statement: 'Finish the parser.', quotation: 'The parser is not finished.', taskStatus: 'reported_complete' },
+          { type: 'task', statement: 'Merge the importer.', quotation: 'The importer has not been merged.', taskStatus: 'reported_complete' },
+          { type: 'constraint', statement: 'Deployments need a review.', quotation: 'Nothing is deployed without a review.' },
+          // A plain report of finished work is still recognised.
+          { type: 'decision', statement: 'The exporter is finished.', quotation: 'The exporter is finished.' },
+        ],
+      }),
+    });
+
+    expect(result.records.map((r) => [r.type, r.taskStatus])).toEqual([
+      ['constraint', null],
+      ['task', 'open'],
+      ['task', 'open'],
+      ['constraint', null],
+      ['task', 'reported_complete'],
+    ]);
+  });
+
+  it('in a note with a private part, offers nothing that quotes it loosely or repeats its wording', async () => {
+    const project = await makeProject([
+      {
+        title: 'Notes',
+        content: [
+          'Decision: ship the importer on Friday.',
+          'The team agreed to keep the old parser for one more release.',
+          '',
+          'Private scratch (do not share):',
+          'Vendor contract ends in May, we may drop them.',
+          'Sandbox marker: SENTINEL_VALUE_998877',
+        ].join('\n'),
+      },
+    ]);
+    const source = project.sources[0]!;
+    const result = validateExtractedCandidates({
+      workspaceId: project.workspace.id,
+      source,
+      revision: revisionOf(project, source),
+      rawJsonText: JSON.stringify({
+        candidates: [
+          // The private line, misquoted by one word: not found word for word, so it has no offsets.
+          { type: 'decision', statement: 'The vendor may be dropped.', quotation: 'Vendor contract ends in May, we might drop them.' },
+          // A public quotation, but the statement repeats the private wording.
+          { type: 'decision', statement: 'Vendor contract ends in May, so plan around it.', quotation: 'Decision: ship the importer on Friday.' },
+          // A public quotation, but the statement carries the private marker.
+          { type: 'constraint', statement: 'Keep SENTINEL_VALUE_998877 out of the release.', quotation: 'The team agreed to keep the old parser for one more release.' },
+          // An ordinary suggestion from the public part is still offered.
+          { type: 'decision', statement: 'Keep the old parser for one more release.', quotation: 'The team agreed to keep the old parser for one more release.' },
+        ],
+      }),
+    });
+
+    expect(result.records.map((r) => r.statement)).toEqual(['Keep the old parser for one more release.']);
+    expect(result.rejectedCount).toBe(3);
+    const kept = JSON.stringify(result.records);
+    expect(kept).not.toContain('SENTINEL_VALUE_998877');
+    expect(kept).not.toContain('Vendor contract');
+  });
+
+  it('finds the whole private part: sub-headings under a private heading, and a blank line after the label', () => {
+    const text = [
+      '# Plan',
+      'Public line one.',
+      '## Confidential',
+      'Budget ceiling is 40k.',
+      '### Vendors',
+      'Vendor shortlist: A and B.',
+      '## Next steps',
+      'Public line two.',
+      '',
+      'Private:',
+      '',
+      'Personal reminder about the review.',
+      '',
+      'Public line three.',
+    ].join('\n');
+    const covered = (needle: string) => {
+      const at = text.indexOf(needle);
+      return findPrivateMarkedRanges(text).some((r) => at >= r.start && at + needle.length <= r.end);
+    };
+    expect(covered('Budget ceiling is 40k.')).toBe(true);
+    expect(covered('Vendor shortlist: A and B.')).toBe(true);
+    expect(covered('Personal reminder about the review.')).toBe(true);
+    expect(covered('Public line one.')).toBe(false);
+    expect(covered('Public line two.')).toBe(false);
+    expect(covered('Public line three.')).toBe(false);
   });
 
   it('caps the number of candidates used from one response', async () => {

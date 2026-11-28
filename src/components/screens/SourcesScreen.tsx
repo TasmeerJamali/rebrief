@@ -379,8 +379,8 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
 
             {isActive && hasPrivateMarkedPassage && (
               <div className="reader-note" data-testid="private-passage-note">
-                Part of these notes is labelled private. Rebrief does not turn that part into
-                suggestions. You can still add an item from it by hand.
+                Part of these notes is labelled private. Suggestions that quote that part or
+                repeat its wording are not offered. You can still add an item from it by hand.
               </div>
             )}
 

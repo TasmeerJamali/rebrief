@@ -219,6 +219,17 @@ const COMPLETION_REPORT_PATTERN =
 const COMPLETION_WORDING_PATTERN =
   /\b(exists?|built|finished|done|complete|completed|implemented|merged|shipped|deployed|released|landed|working|works|compiles|compiled|passes|passed|ready)\b/i;
 
+/**
+ * Negation. "No staging environment exists" and "the parser is not finished" contain completion
+ * words and say the opposite, so a negated sentence is never read as a report of completion.
+ */
+const NEGATION_PATTERN =
+  /\b(no|not|never|none|nothing|nobody|neither|nor|without|cannot|yet to)\b|n't\b|\bun(finished|built|tested|merged|shipped|released|done|implemented|deployed)\b/i;
+
+function reportsCompletion(pattern: RegExp, passage: string): boolean {
+  return pattern.test(passage) && !NEGATION_PATTERN.test(passage);
+}
+
 /** Wording that makes a sentence a decision, plan or rule rather than a report. */
 const DECISION_WORDING_PATTERN =
   /\b(decid\w*|agree\w*|approv\w*|plan\w*|priorit\w*|will|shall|should|must|going to|target\w*|milestone\w*)\b/i;
@@ -226,9 +237,10 @@ const DECISION_WORDING_PATTERN =
 /**
  * Finds the passages that the notes themselves mark as private, as character ranges in the
  * (newline-normalized) source text:
- *  - a heading that carries a private marker, with everything under it up to the next heading;
+ *  - a heading that carries a private marker, with everything under it up to the next heading
+ *    of the same or a higher level;
  *  - a label line ending in a colon that carries a marker, with the lines under it up to the
- *    next blank line;
+ *    first blank line after its content;
  *  - a single line that starts with "Private:" or "Confidential:".
  * A marker word inside an ordinary sentence ("the repo stays private") marks nothing.
  * This is a plain text rule. It does not detect sensitive content that carries no such label.
@@ -238,36 +250,128 @@ export function findPrivateMarkedRanges(
 ): { start: number; end: number }[] {
   const lines = sourceContent.replace(/\r\n/g, '\n').split('\n');
   const ranges: { start: number; end: number }[] = [];
-  let open: { start: number; untilHeading: boolean } | null = null;
+  // A heading-opened part runs to the next heading of the same or a higher level, so its own
+  // sub-headings stay inside it. A label-opened part runs to the first blank line after its
+  // first line of content, so a blank line directly under the label does not end it early.
+  let open:
+    | { start: number; kind: 'heading'; level: number }
+    | { start: number; kind: 'label'; hasContent: boolean }
+    | null = null;
   let offset = 0;
-  let previousEnd = 0;
+  let lastContentEnd = 0;
+
+  const close = () => {
+    if (open) {
+      ranges.push({ start: open.start, end: Math.max(lastContentEnd, open.start) });
+      open = null;
+    }
+  };
 
   for (const line of lines) {
     const start = offset;
     const end = offset + line.length;
     offset = end + 1;
-    const isHeading = /^\s*#{1,6}\s/.test(line);
+    const headingMatch = /^\s*(#{1,6})\s/.exec(line);
+    const headingLevel = headingMatch ? headingMatch[1]!.length : 0;
     const isBlank = line.trim().length === 0;
 
-    if (open && (open.untilHeading ? isHeading : isBlank)) {
-      ranges.push({ start: open.start, end: previousEnd });
-      open = null;
+    if (open) {
+      if (open.kind === 'heading') {
+        if (headingLevel > 0 && headingLevel <= open.level) close();
+      } else if (headingLevel > 0) {
+        close();
+      } else if (isBlank) {
+        if (open.hasContent) close();
+      } else {
+        open.hasContent = true;
+      }
     }
+
     if (!open && PRIVATE_MARKER_PATTERN.test(line)) {
-      if (isHeading) {
-        open = { start, untilHeading: true };
+      if (headingLevel > 0) {
+        open = { start, kind: 'heading', level: headingLevel };
       } else if (/[:：]\s*$/.test(line)) {
-        open = { start, untilHeading: false };
+        open = { start, kind: 'label', hasContent: false };
       } else if (/^\s*(private|confidential)\b\s*[:-]/i.test(line)) {
         ranges.push({ start, end });
       }
     }
-    previousEnd = end;
+    if (!isBlank) {
+      lastContentEnd = end;
+    }
   }
-  if (open) {
-    ranges.push({ start: open.start, end: previousEnd });
-  }
+  close();
   return ranges;
+}
+
+/**
+ * Wording that belongs to the private part of a note and to no other part of it: every run of
+ * four words, and every single token of twelve characters or more. A suggestion that contains
+ * one of these repeats private wording, whatever passage it claims to quote.
+ */
+function collectPrivateOnlyWording(
+  sourceContent: string,
+  ranges: readonly { start: number; end: number }[],
+): { phrases: string[]; tokens: string[] } {
+  if (ranges.length === 0) {
+    return { phrases: [], tokens: [] };
+  }
+  const text = sourceContent.replace(/\r\n/g, '\n');
+  const words = (value: string) =>
+    value
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}_]+/u)
+      .filter((w) => w.length > 0);
+
+  let publicText = '';
+  let cursor = 0;
+  const privateParts: string[] = [];
+  for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+    publicText += `${text.slice(cursor, range.start)}\n`;
+    // The first line is the label or heading itself, which is not private content.
+    const body = text.slice(range.start, range.end);
+    const firstBreak = body.indexOf('\n');
+    const labelMatch = /^\s*(private|confidential)\b\s*[:-]\s*/i.exec(body);
+    privateParts.push(firstBreak >= 0 ? body.slice(firstBreak + 1) : labelMatch ? body.slice(labelMatch[0].length) : '');
+    cursor = range.end;
+  }
+  publicText += text.slice(cursor);
+
+  const publicWords = words(publicText);
+  const publicJoined = ` ${publicWords.join(' ')} `;
+  const publicTokens = new Set(publicWords);
+
+  const phrases = new Set<string>();
+  const tokens = new Set<string>();
+  for (const part of privateParts) {
+    const partWords = words(part);
+    for (const word of partWords) {
+      if (word.length >= 12 && !publicTokens.has(word)) tokens.add(word);
+    }
+    for (let i = 0; i + 4 <= partWords.length; i += 1) {
+      const phrase = partWords.slice(i, i + 4).join(' ');
+      if (!publicJoined.includes(` ${phrase} `)) phrases.add(phrase);
+    }
+  }
+  return { phrases: Array.from(phrases), tokens: Array.from(tokens) };
+}
+
+function repeatsPrivateWording(
+  candidateText: string,
+  wording: { phrases: readonly string[]; tokens: readonly string[] },
+): boolean {
+  if (wording.phrases.length === 0 && wording.tokens.length === 0) {
+    return false;
+  }
+  const candidateWords = candidateText
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter((w) => w.length > 0);
+  const joined = ` ${candidateWords.join(' ')} `;
+  return (
+    wording.tokens.some((token) => candidateWords.includes(token)) ||
+    wording.phrases.some((phrase) => joined.includes(` ${phrase} `))
+  );
 }
 
 /**
@@ -358,6 +462,7 @@ export function validateExtractedCandidates(params: {
   );
   const seenRationales = new Set<string>();
   const privateRanges = findPrivateMarkedRanges(params.revision.content);
+  const privateWording = collectPrivateOnlyWording(params.revision.content, privateRanges);
   const collapse = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
   const collapsedSource = collapse(params.revision.content);
   const collapsedEchoTexts = (params.promptEchoTexts ?? []).map(collapse);
@@ -513,6 +618,28 @@ export function validateExtractedCandidates(params: {
       );
       continue;
     }
+    if (privateRanges.length > 0) {
+      // A quotation that was not found has no position, so it cannot be shown to lie outside
+      // the private part. In a note that has one, such a candidate is not offered.
+      if (quotationVerification.status === 'unverified') {
+        rejectedCount += 1;
+        seenStatements.delete(dedupeKey);
+        diagnostics.push(
+          `Candidate #${i + 1} rejected: its quotation was not found, and these notes have a part marked as private.`,
+        );
+        continue;
+      }
+      // The quotation is public, but the wording of the item itself may still come from the
+      // private part.
+      if (repeatsPrivateWording(`${statement} ${rationale ?? ''}`, privateWording)) {
+        rejectedCount += 1;
+        seenStatements.delete(dedupeKey);
+        diagnostics.push(
+          `Candidate #${i + 1} rejected: it repeats wording from a passage the notes mark as private.`,
+        );
+        continue;
+      }
+    }
 
     // A sentence that only reports something as existing or finished is a completion report.
     // It is filed as a task that is "reported complete", never as a decision or constraint,
@@ -520,7 +647,7 @@ export function validateExtractedCandidates(params: {
     if (
       (type === 'decision' || type === 'constraint') &&
       quotationVerification.status !== 'unverified' &&
-      COMPLETION_REPORT_PATTERN.test(quotation) &&
+      reportsCompletion(COMPLETION_REPORT_PATTERN, quotation) &&
       !DECISION_WORDING_PATTERN.test(quotation)
     ) {
       diagnostics.push(
@@ -544,7 +671,7 @@ export function validateExtractedCandidates(params: {
       if (
         type === 'task' &&
         taskStatus === 'reported_complete' &&
-        !COMPLETION_WORDING_PATTERN.test(quotation)
+        !reportsCompletion(COMPLETION_WORDING_PATTERN, quotation)
       ) {
         diagnostics.push(
           `Candidate #${i + 1}: the quoted passage does not report completion, so the task was kept as open.`,
