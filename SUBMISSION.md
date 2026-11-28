@@ -24,10 +24,11 @@ Done:
 - [x] Hosted URL filled in below
 - [x] Devpost draft populated with project description, technology, links and judge instructions
 - [x] Official rules/FAQ rechecked November 28: AI coding assistants are allowed; no separate mandatory AI-tool disclosure note was found
+- [x] Release pull request #2 merged into `main` at `604b837`; runtime files match the deployed release
+- [x] Author reported enabling the required Chrome flag and relaunching; fresh model preparation, a real `on_device` diagnostic and a four-note extraction completed afterward (the SDK does not identify model generation)
 
 Still pending:
 
-- [ ] Chrome flag "Gemma 4 for Built-in AI" enabled and one real run recorded with it on
 - [ ] One real run with the network fully off (Wi-Fi off, then "Suggest items on this device")
 - [ ] Final hosted download and copy checks completed (the observed download check was inconclusive)
 - [ ] Demo video recorded from [DEMO_SCRIPT.md](DEMO_SCRIPT.md), uploaded to YouTube
@@ -52,8 +53,10 @@ is a draft, not a submitted entry.
 
 Hosted observations on November 28 began with commit
 `1ca33ee283160836bad551d43caae5396af34dab`. The final diagnostics used the same JavaScript build
-after CSP-only commit `d2e4abbfabc019122e0ea02e5f1cb5a5cc0e1de8` was deployed. These are observed
-deployment revisions, not a claim that the final submission revision is merged.
+after CSP-only commit `d2e4abbfabc019122e0ea02e5f1cb5a5cc0e1de8` was deployed. Release pull
+request [#2](https://github.com/TasmeerJamali/rebrief/pull/2) is merged into `main` at
+`604b8373d3907d8127180100f4e7b2d8549cc15a`; its runtime files match that deployed release.
+The Devpost entry remains a draft and no final submission revision has been declared.
 
 ## Name and tagline
 
@@ -170,7 +173,7 @@ here, and only this text goes there" is a boundary a person can check. Fallback 
 
 ## What is next
 
-- Verify the required local-model setup and a real run with the machine's network fully off.
+- Record a real run with the machine's network fully off.
 - Complete hosted download and copy checks; the saved handoff already survived reload.
 - Record the public demo video and complete the Devpost submission.
 - Import from more places: a folder of notes, a pasted chat export with speakers kept apart.
@@ -223,12 +226,24 @@ review the provider's data-use and regional requirements in that guide.
   request and a real approved continuation using two fictional records. Source A also produced
   four real on-device suggestions and rejected one candidate before explicit user confirmation.
   Real local and cloud diagnostics passed again after CSP enforcement was deployed. No model
-  response was mocked in those hosted observations.
+  response was mocked in those hosted observations. A later real cloud diagnostic at about
+  22:18 PKT (17:18 UTC) also succeeded with App Check and SDK `inferenceSource: "in_cloud"`,
+  taking 63,252 ms.
 - The exact local-model generation and a real fully network-off run remain unverified. The Gemma
-  4 flag was off in the earlier local series and was not rechecked during the hosted session;
-  checking it requires a manual browser step. The latest local diagnostic ran while online. No
+  4 flag was off in the earlier local series. The author later reported enabling it and
+  relaunching; the app then downloaded a model, reached Ready, and completed a real local
+  diagnostic in 1,835 ms with SDK `inferenceSource: "on_device"`. The setting is user-reported,
+  and the SDK does not identify model generation. This diagnostic ran while online. No
   network capture was retained for the hosted runs; zero cloud-model request counts came from
   app instrumentation. Details and limits are in [evidence/README.md](evidence/README.md).
+- A fresh four-note sample run after that preparation produced 11 suggestions, all initially
+  unconfirmed. One suggestion invented a task and supporting quotation. The app visibly marked
+  it **Quote not found** but did not disable Confirm; the operator explicitly rejected it.
+  Ten suggestions remained awaiting review, with zero confirmed. This demonstrates visible
+  evidence checking and human rejection, not automatic rejection of every hallucination or a
+  claim that all remaining suggestions were correct.
 - The saved hosted handoff survived reload. Hosted download completion was not established after
-  the browser tool's download event timed out, and copy completion was not independently verified.
-  The automated browser suite covers exports separately.
+  the browser tool's download event timed out. A later copy attempt displayed "Copied", but the
+  automation tool's virtual clipboard contained no data for the independent paste check. Copy
+  contents remain unverified; this tool limitation does not establish an app failure. The
+  automated browser suite covers exports separately.

@@ -20,10 +20,11 @@ Each take:
 
 - [ ] Chrome window about 1440 x 900 at 100% zoom, bookmarks bar hidden, no other tabs,
       notifications off.
-- [ ] Start clean: **Settings > Local data > Delete this project** until the first screen shows
-      "Pick up where you left off."
-- [ ] Run "Suggest items on this device" once on any note and delete the project again. The
-      first run after Chrome starts is slow because the model is loading.
+- [ ] Warm up with **Settings > Diagnostics > Test on-device AI**. The first run after Chrome
+      starts is slow because the model is loading; this test does not add review items.
+- [ ] Return to **Sources** in the existing saved sample project. Keep that project intact.
+      In part 2, **Project menu > Try sample project** creates a fresh project with four
+      fictional notes and no review items; the previous project remains in the menu.
 - [ ] Know how you will switch Wi-Fi off and on quickly.
 
 The model's wording differs a little from run to run. The script names items by what they are
@@ -33,7 +34,7 @@ about, not by their exact text.
 
 ### 1. The problem (0:00 to 0:16)
 
-**Screen:** the first screen, "Pick up where you left off."
+**Screen:** **Sources** in the existing saved sample project, with its notes visible.
 
 > My project notes disagree with each other: an approved decision, a newer hallway idea, a build
 > log. Paste them into a new AI chat and the newest note wins by accident. Rebrief makes me
@@ -41,9 +42,10 @@ about, not by their exact text.
 
 ### 2. Notes are read on the device (0:16 to 0:44)
 
-**Do:** Choose **Try sample project**. Point at "Sample project, fictional content". Switch
-Wi-Fi off; the sidebar shows "Offline. Your work is saved here." Go to **Review** and choose
-**Suggest items on this device**. Let it run.
+**Do:** Open **Project menu > Try sample project** to create the fresh take. Point at "Sample
+project, fictional content". Switch Wi-Fi off; the sidebar shows "Offline. Your work is saved
+here." Go to **Review** and choose **Suggest items on this device** to read all four notes. Let
+it run. If this wait is shortened in the final edit, label it "sped up" on screen.
 
 > These four notes are fictional. I am switching Wi-Fi off, because this part does not need it.
 > Chrome's built-in model reads the notes through Firebase AI Logic in on-device-only mode. If
@@ -75,9 +77,10 @@ and the three choices under "Is this task done?".
 ### 5. The cloud sees only what I approve (1:24 to 2:00)
 
 **Do:** Switch Wi-Fi on. Go to **Handoff** and choose **Save handoff**. Choose
-**Suggest next steps**. Tick three items. Scroll the box under "This content will be sent to the
-cloud model." Choose **Approve this content**, then **Send to cloud**. When it says "Processed in
-the cloud by ...", choose **See suggestions in Handoff**.
+**Suggest next steps**. Show the actual provider data-use notice while selecting three fictional
+items. Scroll the box under "This content will be sent to the cloud model." Choose **Approve
+this content**, then **Send to cloud**. Keep the real response visible; label any shortened wait
+"sped up". When it says "Processed in the cloud by ...", choose **See suggestions in Handoff**.
 
 > Wi-Fi back on. For next steps I want a larger model, so this part runs in the cloud, but only
 > on what I choose. Nothing is selected for me. This is the exact text that will be sent: the
