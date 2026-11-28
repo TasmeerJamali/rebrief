@@ -2,10 +2,12 @@
   "name": "Rebrief",
   "short_name": "Rebrief",
   "description": "Review what changed before your next AI session.",
+  "lang": "en",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#0f172a",
+  "background_color": "#f7f7f4",
+  "theme_color": "#f7f7f4",
   "icons": [
     {
       "src": "/icon.svg",

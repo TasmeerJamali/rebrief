@@ -1,32 +1,45 @@
 Rebrief
 Copyright 2026 Tasmeer Jamali
 
-This product includes original software developed for the Firebase #BuildHybridAI 2026 Hackathon,
-licensed under the Apache License, Version 2.0 (see LICENSE).
+Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Third-Party Open-Source Software Notices:
------------------------------------------
+All sample content in this repository (the "TrailBeacon" project, its notes and the people named
+in them) is fictional.
 
-1. Firebase JavaScript SDK (`firebase`)
+Third-party software and fonts
+------------------------------
+
+Shipped with the application:
+
+1. Firebase JavaScript SDK (firebase)
    Copyright Google LLC
    License: Apache-2.0
    https://github.com/firebase/firebase-js-sdk
 
-2. React & React DOM (`react`, `react-dom`)
+2. React and React DOM (react, react-dom)
    Copyright Meta Platforms, Inc. and affiliates
    License: MIT
    https://github.com/facebook/react
 
-3. idb (`idb`)
+3. idb
    Copyright Jake Archibald
    License: ISC
    https://github.com/jakearchibald/idb
 
-4. Lucide Icons (`lucide-react`)
-   Copyright Cole Bemis and Lucide Contributors
-   License: ISC
+4. Lucide icons (lucide-react)
+   Copyright Lucide Contributors; portions copyright Cole Bemis (Feather)
+   License: ISC (Feather-derived icons: MIT)
    https://github.com/lucide-icons/lucide
 
-5. Development & Verification Tooling (`vite`, `typescript`, `vitest`, `@playwright/test`,
-   `@testing-library/*`, `fake-indexeddb`, `jsdom`, `@types/dom-chromium-ai`)
-   Used during build and automated verification under MIT / Apache-2.0 licenses.
+5. IBM Plex Sans and IBM Plex Mono typefaces
+   Copyright IBM Corp. "Plex" is a trademark of IBM Corp.
+   License: SIL Open Font License 1.1
+   https://github.com/IBM/plex
+   Bundled through the Fontsource packages @fontsource/ibm-plex-sans and
+   @fontsource/ibm-plex-mono (https://github.com/fontsource/font-files).
+
+Used for building and testing only, not shipped:
+
+   vite, @vitejs/plugin-react, typescript, vitest, @playwright/test, @testing-library/react,
+   @testing-library/jest-dom, @testing-library/user-event, fake-indexeddb, jsdom and type
+   packages, under their MIT or Apache-2.0 licenses.

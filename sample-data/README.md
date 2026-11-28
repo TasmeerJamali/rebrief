@@ -1,11 +1,19 @@
-# Reproducible Synthetic Sample Dataset — TrailBeacon Field Log
+# Sample notes: TrailBeacon field log
 
-All files in this folder are **100% fictional synthetic sample material** created specifically for demonstrating and testing Rebrief's change-review and privacy-boundary workflow. They contain zero personal, customer, or employer data.
+Everything in this folder is fictional. The project, the people and the notes were written for
+this demo and contain no real personal, customer or employer data.
 
-You can either click **Load Synthetic Sample (A–D)** inside Rebrief's top workspace bar, or manually import these UTF-8 `.md` files via **+ Import**:
+These are the same notes the app loads when you choose **Try sample project**. A unit test
+(`tests/unit/sample-data.test.ts`) keeps the files and the app in step. You can also add them by
+hand with **Add notes > Choose file**.
 
-1. `source-a-initial-plan.md` — Initial plan proposing Android-first Kotlin build; offline reload and export tests unfinished.
-2. `source-b-approved-revision-v1.md` — Approved architecture revision prioritizing a desktop Chrome web app, local IndexedDB raw notes, and cloud approval packets, targeting a four-district pilot.
-3. `source-c-newer-brainstorm.md` — Newer hallway brainstorm (`2026-11-24`) tentatively suggesting returning to Android if spare time appears (must remain `Proposed` rather than overriding Source B).
-4. `source-d-progress-and-private-scratch.md` — Progress note reporting `ExportBundlePanel` compilation without E2E/offline testing, plus an unselected private sentinel (`PRIVATE_SENTINEL_UNSELECTED_9941_DO_NOT_TRANSMIT`) to verify disclosure isolation.
-5. `source-b-scoped-demo-revision-v2.md` — Replacement Revision #2 for Source B scoping the December target down to a single-station internal shift-lead demo, triggering conservative `Needs Review` invalidation on dependent records and stored handoffs.
+| File | What it is | What it is there to show |
+| --- | --- | --- |
+| `source-a-initial-plan.md` | Kickoff notes, 2026-11-12 | An early decision (Android first) that is later replaced on purpose. |
+| `source-b-approved-revision-v1.md` | Decision record 04, 2026-11-18, approved | The approved decision (desktop Chrome first), two constraints and a rollout target. |
+| `source-c-newer-brainstorm.md` | Hallway brainstorm, 2026-11-24, not approved | A newer note that floats going back to Android. Newer does not mean decided: it stays a suggestion until the owner chooses. |
+| `source-d-progress-and-private-scratch.md` | Progress note, date not recorded | A component that "exists" and a pasted build log (a report, not a test result), an untested task, and a passage labelled private that holds the marker `PRIVATE_SENTINEL_UNSELECTED_9941_DO_NOT_TRANSMIT`. |
+| `source-b-scoped-demo-revision-v2.md` | Decision record 04, revision 2, 2026-11-27 | Used with **Replace with a new revision** on source B. The decision and constraints keep their wording; the rollout sentence changes, so that item cannot simply be reaffirmed. |
+
+The marker in source D is there so tests can prove that text nobody selected never appears in an
+outgoing cloud request.

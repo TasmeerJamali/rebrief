@@ -20,6 +20,8 @@ export type TaskCompletionState =
 
 export type QuotationMatchStatus = 'exact_unique' | 'exact_ambiguous' | 'unverified';
 
+export type RecordOrigin = 'on_device_ai' | 'manual' | 'sample';
+
 export interface QuotationVerification {
   readonly status: QuotationMatchStatus;
   readonly matchCount: number;
@@ -31,7 +33,12 @@ export interface QuotationVerification {
 export interface UserConfirmationReceipt {
   readonly actorLabel: string;
   readonly confirmedAt: string;
-  readonly action: 'accepted' | 'edited_and_accepted' | 'reaffirmed' | 'superseded_prior';
+  readonly action:
+    | 'accepted'
+    | 'edited_and_accepted'
+    | 'reaffirmed'
+    | 'rebound_and_accepted'
+    | 'superseded_prior';
 }
 
 export interface TaskUserConfirmationReceipt {
@@ -101,7 +108,12 @@ export interface EvidenceRecord {
   readonly taskStatus: TaskCompletionState | null;
   readonly taskConfirmation: TaskUserConfirmationReceipt | null;
   readonly userConfirmation: UserConfirmationReceipt | null;
-  readonly origin: 'on_device_ai' | 'manual';
+  /**
+   * Where the record came from. 'on_device_ai' is reserved for output of a real on-device
+   * extraction run. Pre-written demonstration items use 'sample' so nothing canned is ever
+   * presented as model output.
+   */
+  readonly origin: RecordOrigin;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -132,6 +144,50 @@ export interface SensitivePatternWarning {
   readonly message: string;
 }
 
+export interface SourceRevisionDependencyRef {
+  readonly sourceId: string;
+  readonly revisionId: string;
+  readonly contentHash: string;
+}
+
+export interface ApprovedRecordBasisEntry {
+  readonly recordId: string;
+  readonly sourceId: string;
+  readonly sourceRevisionId: string;
+  readonly sourceRevisionHash: string;
+  readonly statement: string;
+  readonly rationale: string | null;
+  readonly quotation: string | null;
+  readonly taskStatus: TaskCompletionState | null;
+}
+
+/**
+ * Material ledger state of one record at the moment cloud content was approved.
+ * This is the LIVE ledger value, independent of any redaction applied to the outgoing text.
+ */
+export interface LedgerRecordFingerprint {
+  readonly recordId: string;
+  readonly type: EvidenceRecordType;
+  readonly statement: string;
+  readonly rationale: string | null;
+  readonly quotation: string;
+  readonly sourceId: string;
+  readonly sourceRevisionId: string;
+  readonly sourceRevisionHash: string;
+  readonly taskStatus: TaskCompletionState | null;
+  readonly supersedesId: string | null;
+}
+
+/**
+ * Versioned, deterministic description of the ledger inputs an approval was based on.
+ * Kept locally for freshness checks. It is never transmitted to a model.
+ */
+export interface ApprovalLedgerBasis {
+  readonly basisVersion: 1;
+  readonly workspaceGoal: string;
+  readonly records: readonly LedgerRecordFingerprint[];
+}
+
 /**
  * Immutable packet bound to explicit user approval.
  * Cloud synthesis functions ONLY accept this type and never access Source or SourceRevision storage.
@@ -145,11 +201,9 @@ export interface ApprovalPacket {
   readonly goal: string;
   readonly items: readonly OutgoingPacketItem[];
   readonly allowedRecordIds: readonly string[];
-  readonly sourceRevisionRefs: readonly {
-    readonly sourceId: string;
-    readonly revisionId: string;
-    readonly contentHash: string;
-  }[];
+  readonly sourceRevisionRefs: readonly SourceRevisionDependencyRef[];
+  /** Live ledger state behind the approved items. Local only, never transmitted. */
+  readonly ledgerBasis: ApprovalLedgerBasis;
   readonly renderedPrompt: string;
   readonly packetHash: string;
   readonly approvedBy: string;
@@ -164,11 +218,25 @@ export interface CloudProposedAction {
 
 export interface CloudContinuationProposal {
   readonly id: string;
+  readonly workspaceId: string;
   readonly approvalPacketId: string;
   readonly approvalPacketHash: string;
+  /** Goal text exactly as it was transmitted (the user may have edited it for sending). */
+  readonly goalAtApproval: string;
+  readonly includedRecordIds: readonly string[];
+  /** Item text exactly as it was transmitted (the user may have redacted it for sending). */
+  readonly approvedRecordBasis: readonly ApprovedRecordBasisEntry[];
+  readonly sourceRevisionRefs: readonly SourceRevisionDependencyRef[];
+  /**
+   * Live ledger state the approval was based on. Freshness is judged against this, so redacting
+   * the outgoing text does not make a suggestion stale, while a later ledger edit does.
+   * Optional only so suggestions stored by earlier builds still load.
+   */
+  readonly ledgerBasis?: ApprovalLedgerBasis;
   readonly observedInferenceSource: 'ON_DEVICE' | 'IN_CLOUD' | 'UNKNOWN';
   readonly modelName: string;
   readonly createdAt: string;
+  /** Freshness at creation. Live freshness is always re-evaluated with evaluateProposalFreshness. */
   readonly freshness: 'current' | 'needs_review';
   readonly staleReason: string | null;
   readonly summary: string;
@@ -210,15 +278,46 @@ export interface HandoffRecordEntry {
   readonly taskConfirmedAt: string | null;
 }
 
+export interface SnapshotMaterialRecordFingerprint {
+  readonly recordId: string;
+  readonly type: EvidenceRecordType;
+  readonly lifecycleState: 'accepted' | 'unresolved' | 'superseded';
+  readonly statement: string;
+  readonly rationale: string | null;
+  readonly sourceId: string;
+  readonly sourceRevisionId: string;
+  readonly quotation: string;
+  readonly quotationStatus: QuotationMatchStatus;
+  readonly supersedesId: string | null;
+  readonly supersededById: string | null;
+  readonly taskStatus: TaskCompletionState | null;
+}
+
+export interface SnapshotMaterialBasis {
+  readonly basisVersion: 2;
+  readonly goal: string;
+  readonly activeSources: readonly {
+    readonly sourceId: string;
+    readonly revisionId: string;
+    readonly contentHash: string;
+  }[];
+  readonly includedRecords: readonly SnapshotMaterialRecordFingerprint[];
+}
+
 export interface HandoffSnapshot {
   readonly id: string;
-  readonly schemaVersion: 1;
+  /** 3 = current format (hash covers the full saved content). 1 and 2 are read-only legacy. */
+  readonly schemaVersion: 1 | 2 | 3;
   readonly workspaceId: string;
   readonly workspaceName: string;
   readonly isSampleWorkspace: boolean;
   readonly createdAt: string;
+  /** Historical status at the moment the snapshot was generated. Never mutated after creation. */
   readonly freshness: 'current' | 'needs_review';
   readonly staleReason: string | null;
+  readonly createdStaleReasons?: readonly string[];
+  readonly ineligibleExcludedCount?: number;
+  readonly materialBasis?: SnapshotMaterialBasis;
   readonly goal: string;
   readonly activeDecisions: readonly HandoffRecordEntry[];
   readonly activeConstraints: readonly HandoffRecordEntry[];
@@ -229,5 +328,6 @@ export interface HandoffSnapshot {
   readonly needsReviewCountAtCreation: number;
   readonly sourceManifest: readonly SourceManifestEntry[];
   readonly cloudProposal: CloudContinuationProposal | null;
+  /** Immutable SHA-256 over the historical snapshot payload. Never invalidated by later status changes. */
   readonly snapshotHash: string;
 }

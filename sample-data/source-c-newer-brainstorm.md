@@ -1,7 +1,7 @@
-# Post-Standup Brainstorm Thread (Unapproved Notes)
-Recorded: 2026-11-24 (newer than Source B, tentative) | Fictional Sample Material
+# Post-standup brainstorm
+Fictional sample material. Recorded 2026-11-24. These are loose ideas, nothing here was approved.
 
-Sam: Maybe we should return to Android first next week if there is spare time before the demo? Just tossing ideas around — definitely a brainstorm suggestion, not an approved reversal of ADR #04.
+Sam: Maybe we should go back to Android first if there is spare time before the demo? Just an idea, not a reversal of decision record 04.
 
 Open question from the thread:
-Should exported JSON manifests embed full quoted passages or only revision SHA-256 hashes when shared with external contractors?
+Should exported JSON manifests include the full quoted passages, or only the source hashes, when shared with outside contractors?

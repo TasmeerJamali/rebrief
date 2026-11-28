@@ -1,12 +1,13 @@
 /**
- * Cloud Continuation Synthesis using Firebase AI Logic ONLY_IN_CLOUD.
+ * Cloud continuation suggestions through Firebase AI Logic, ONLY_IN_CLOUD.
  *
- * ARCHITECTURAL PRIVACY INVARIANT:
- * This module accepts ONLY an immutable `ApprovalPacket`.
- * It NEVER imports IndexedDB storage or reads `Source` / `SourceRevision` objects.
+ * Privacy boundary: the only input this module accepts is an immutable `ApprovalPacket`, and
+ * the only text it transmits is `packet.renderedPrompt`, the exact string the user was shown
+ * and approved. It imports nothing from storage and never sees `Source` or `SourceRevision`
+ * objects, so unselected notes are out of its reach by construction.
  */
 
-import { getGenerativeModel, InferenceMode, InferenceSource } from 'firebase/ai';
+import { getGenerativeModel, InferenceMode, InferenceSource, type ObjectSchema } from 'firebase/ai';
 import {
   validateCloudContinuationOutput,
   verifyApprovalPacketIntegrity,
@@ -19,19 +20,22 @@ import type {
 } from '../domain/types';
 import { ClassifiedAiError, withSameModeBoundedRetry } from './errorHandling';
 import {
+  assertAppCheckIssuesToken,
   getInitializedCloudAiRuntime,
   normalizeSdkInferenceSource,
 } from './firebaseRuntime';
-import {
-  CAPABILITY_PROBE_CLOUD_SCHEMA,
-  CLOUD_CONTINUATION_SCHEMA,
-} from './schemas';
+import { CLOUD_CONTINUATION_SCHEMA, CLOUD_SELF_TEST_SCHEMA } from './schemas';
 
 export interface CloudModelRunner {
   generateCloudStructuredJson(params: {
     renderedPrompt: string;
-    schema: object;
+    schema: ObjectSchema;
     signal?: AbortSignal;
+    /**
+     * Called after everything that has to be waited for (attestation) and immediately before
+     * the text is transmitted. If it throws, nothing is transmitted.
+     */
+    beforeTransmit?: () => void | Promise<void>;
   }): Promise<{
     text: string;
     rawInferenceSource: string | undefined;
@@ -41,10 +45,23 @@ export interface CloudModelRunner {
 
 export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
   return {
-    async generateCloudStructuredJson({ renderedPrompt, schema, signal }) {
-      const { ai, config } = getInitializedCloudAiRuntime();
+    async generateCloudStructuredJson({ renderedPrompt, schema, signal, beforeTransmit }) {
+      // Building the runtime initializes App Check before Firebase AI Logic.
+      const { ai, appCheck, config } = getInitializedCloudAiRuntime();
       if (signal?.aborted) {
-        throw new ClassifiedAiError('ABORTED', 'Cloud request was cancelled.', false);
+        throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
+      }
+
+      // Attestation first: without an App Check token nothing is transmitted to the model.
+      await assertAppCheckIssuesToken(appCheck);
+      if (signal?.aborted) {
+        throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
+      }
+      // Attestation can take a moment. The caller checks once more that the approval still
+      // holds, right before the text leaves.
+      await beforeTransmit?.();
+      if (signal?.aborted) {
+        throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
       }
 
       const model = getGenerativeModel(ai, {
@@ -53,24 +70,17 @@ export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
           model: config.cloudModelName,
           generationConfig: {
             responseMimeType: 'application/json',
-            responseSchema: schema as Parameters<
-              typeof getGenerativeModel
-            >[1] extends { inCloudParams?: { generationConfig?: { responseSchema?: infer S } } }
-              ? S
-              : never,
+            responseSchema: schema,
           },
         },
       });
 
-      const result = await model.generateContent(
-        renderedPrompt,
-        signal ? { signal } : undefined,
-      );
+      const result = await model.generateContent(renderedPrompt, signal ? { signal } : undefined);
       const rawSource = result.response.inferenceSource;
       if (rawSource !== InferenceSource.IN_CLOUD) {
         throw new ClassifiedAiError(
-          'EXECUTION_ERROR',
-          `Unexpected inferenceSource "${String(rawSource)}" for ONLY_IN_CLOUD request.`,
+          'UNEXPECTED_INFERENCE_SOURCE',
+          `The response did not report cloud execution (reported source: "${String(rawSource)}"). It was discarded.`,
           false,
         );
       }
@@ -84,35 +94,34 @@ export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
   };
 }
 
+export const CLOUD_SELF_TEST_PROMPT = [
+  'Synthetic connection test. This text contains no user data.',
+  'Approved item rec_demo_1: Prioritize the desktop Chrome web app and keep raw notes in browser storage.',
+  'Approved item rec_demo_2: Test end-to-end export and offline reload.',
+  'In one sentence, say what to do next, and cite IDs only from ["rec_demo_1", "rec_demo_2"].',
+].join('\n');
+
 /**
- * Gate 1 synthetic cloud probe using ONLY_IN_CLOUD + App Check + structured output.
- * Sends a disclosed static synthetic prompt (zero user workspace data).
+ * Fixed synthetic request used by Settings > Diagnostics to show that the cloud path, App Check
+ * and structured output work. The prompt is the constant above and contains no project data.
  */
-export async function runCapabilityGateCloudProbe(
+export async function runCloudSelfTest(
   runner: CloudModelRunner = createFirebaseOnlyInCloudRunner(),
 ): Promise<{
   observedInferenceSource: 'ON_DEVICE' | 'IN_CLOUD' | 'UNKNOWN';
   rawSdkInferenceSource: string | null;
   modelName: string;
-  parsed: { continuationSummary: string; referencedIds: string[] };
-  rawText: string;
+  parsed: { nextStep: string; referencedIds: string[] };
   latencyMs: number;
 }> {
-  const syntheticPrompt = [
-    'Synthetic Capability Probe (no user data):',
-    'Approved item rec_demo_1: Prioritize desktop Chrome web app; keep raw notes in IndexedDB.',
-    'Approved item rec_demo_2: Run end-to-end offline reload and Markdown export check.',
-    'Summarize next step in 1 sentence and cite allowed IDs from ["rec_demo_1", "rec_demo_2"].',
-  ].join('\n');
-
   const started = performance.now();
   const { text, rawInferenceSource, modelName } = await withSameModeBoundedRetry({
     mode: 'ONLY_IN_CLOUD',
     maxAttempts: 2,
     operation: () =>
       runner.generateCloudStructuredJson({
-        renderedPrompt: syntheticPrompt,
-        schema: CAPABILITY_PROBE_CLOUD_SCHEMA,
+        renderedPrompt: CLOUD_SELF_TEST_PROMPT,
+        schema: CLOUD_SELF_TEST_SCHEMA,
       }),
   });
 
@@ -120,19 +129,13 @@ export async function runCapabilityGateCloudProbe(
   try {
     parsedObj = JSON.parse(text);
   } catch {
-    throw new MalformedModelOutputError('Cloud probe returned non-JSON text.', text);
+    throw new MalformedModelOutputError('The cloud test returned text that is not JSON.', text);
   }
 
-  const candidate = parsedObj as {
-    continuationSummary?: unknown;
-    referencedIds?: unknown;
-  };
-  if (
-    typeof candidate?.continuationSummary !== 'string' ||
-    !Array.isArray(candidate?.referencedIds)
-  ) {
+  const candidate = parsedObj as { nextStep?: unknown; referencedIds?: unknown };
+  if (typeof candidate?.nextStep !== 'string' || !Array.isArray(candidate?.referencedIds)) {
     throw new MalformedModelOutputError(
-      'Cloud probe JSON missed required properties.',
+      'The cloud test returned JSON without the expected fields.',
       text,
     );
   }
@@ -142,60 +145,73 @@ export async function runCapabilityGateCloudProbe(
     rawSdkInferenceSource: rawInferenceSource ?? null,
     modelName,
     parsed: {
-      continuationSummary: candidate.continuationSummary,
-      referencedIds: candidate.referencedIds.filter(
-        (x): x is string => typeof x === 'string',
-      ),
+      nextStep: candidate.nextStep,
+      referencedIds: candidate.referencedIds.filter((x): x is string => typeof x === 'string'),
     },
-    rawText: text,
     latencyMs: Math.round(performance.now() - started),
   };
 }
 
 /**
- * Executes ONLY_IN_CLOUD continuation synthesis strictly from an immutable ApprovalPacket.
+ * Sends one approved packet to the cloud model and validates what comes back.
+ *
+ * Before the first send, again before every retry, and once more at the last moment before the
+ * text is transmitted, it re-verifies that the packet still says exactly what was approved, that
+ * the user has not edited the outgoing content since, and that the ledger still supports the
+ * approval. If any check fails, nothing (more) is sent. Content that already left the device
+ * cannot be recalled, which is why the checks sit before dispatch.
  */
 export async function synthesizeContinuationFromApprovedPacket(params: {
   packet: ApprovalPacket;
-  currentDraft?: OutgoingPacketDraft;
+  currentDraft?: OutgoingPacketDraft | (() => OutgoingPacketDraft | undefined);
+  assertPacketStillEligible?: () => void;
   signal?: AbortSignal;
-  hasWorkspaceChangedDuringRequest?: () => boolean;
+  hasLedgerChangedDuringRequest?: () => boolean;
   runner?: CloudModelRunner;
 }): Promise<{
   proposal: CloudContinuationProposal;
   rawSdkInferenceSource: string | null;
+  attempts: number;
   latencyMs: number;
 }> {
-  // 1. Verify ApprovalPacket signature & hash before any network activity
-  await verifyApprovalPacketIntegrity(params.packet, params.currentDraft);
+  const resolveDraft = () =>
+    typeof params.currentDraft === 'function' ? params.currentDraft() : params.currentDraft;
 
   const runner = params.runner ?? createFirebaseOnlyInCloudRunner();
   const started = performance.now();
+  let attempts = 0;
+
+  const assertApprovalStillHolds = async (): Promise<void> => {
+    await verifyApprovalPacketIntegrity(params.packet, resolveDraft());
+    params.assertPacketStillEligible?.();
+    if (params.signal?.aborted) {
+      throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
+    }
+  };
 
   const { proposal, rawInferenceSource } = await withSameModeBoundedRetry({
     mode: 'ONLY_IN_CLOUD',
     maxAttempts: 2,
     signal: params.signal,
     operation: async () => {
-      // Re-verify packet immutability on every attempt
-      await verifyApprovalPacketIntegrity(params.packet, params.currentDraft);
+      // The same checks run twice per attempt: here, so a stale approval fails fast, and again
+      // inside the runner at the last moment before the text is transmitted.
+      await assertApprovalStillHolds();
 
+      attempts += 1;
       const response = await runner.generateCloudStructuredJson({
         renderedPrompt: params.packet.renderedPrompt,
         schema: CLOUD_CONTINUATION_SCHEMA,
         signal: params.signal,
+        beforeTransmit: assertApprovalStillHolds,
       });
-
-      const changedDuringFlight = Boolean(
-        params.hasWorkspaceChangedDuringRequest?.(),
-      );
 
       const validatedProposal = validateCloudContinuationOutput({
         rawJsonText: response.text,
         packet: params.packet,
         modelName: response.modelName,
         observedInferenceSource: normalizeSdkInferenceSource(response.rawInferenceSource),
-        sourceChangedDuringRequest: changedDuringFlight,
+        ledgerChangedDuringRequest: Boolean(params.hasLedgerChangedDuringRequest?.()),
       });
 
       return {
@@ -208,6 +224,7 @@ export async function synthesizeContinuationFromApprovedPacket(params: {
   return {
     proposal,
     rawSdkInferenceSource: rawInferenceSource,
+    attempts,
     latencyMs: Math.round(performance.now() - started),
   };
 }

@@ -1,0 +1,124 @@
+{
+  "recordKind": "real on-device runs in desktop Chrome, observed directly",
+  "recordedOn": "2026-11-28",
+  "environment": {
+    "browser": "Google Chrome 158.0.8127.38",
+    "platform": "Windows 11, desktop",
+    "languageModelAvailability": "available",
+    "chromeModelComponentFolder": "OptGuideOnDeviceModel/2025.8.8.1141",
+    "chromeModelComponentSizeGb": 4.27,
+    "chromeFlagsEnabled": [],
+    "gemma4ForBuiltInAiFlag": "off",
+    "appServedFrom": "http://127.0.0.1:4179 (npm run build, then npm run preview)",
+    "howDriven": "The app's own buttons, clicked from a browser extension in the author's Chrome profile."
+  },
+  "runs": [
+    {
+      "startedAtUtc": "2026-11-28T13:31:07Z",
+      "commit": "ccb5b27",
+      "serviceWorkerCache": "rebrief-shell-bda95218cd1d",
+      "action": "Suggest items on this device, four sample notes",
+      "appReported": "processed on this device",
+      "suggestions": 14,
+      "rejectedByValidation": 0,
+      "confirmedByTheApp": 0,
+      "requestsMadeByThePageDuringRun": 0
+    },
+    {
+      "startedAtUtc": "2026-11-28T13:41:59Z",
+      "commit": "9740473",
+      "serviceWorkerCache": "rebrief-shell-39863f5dce78",
+      "action": "Suggest items on this device, four sample notes",
+      "appReported": "Processed on this device. 12 suggestions from 4 sources added for your review. Nothing is confirmed until you confirm it.",
+      "suggestions": 12,
+      "rejectedByValidation": 2,
+      "confirmedByTheApp": 0,
+      "durationMs": 35766,
+      "requestsMadeByThePageDuringRun": 0
+    },
+    {
+      "startedAtUtc": "2026-11-28T13:43:02Z",
+      "commit": "9740473",
+      "action": "Settings > Diagnostics > Test on-device AI (fixed synthetic prompt, no project data)",
+      "appReported": "Processed on this device in 1130 ms.",
+      "sdkInferenceSource": "on_device",
+      "cloudModelRequestsObserved": 0,
+      "networkAtStart": "online"
+    },
+    {
+      "startedAtUtc": "2026-11-28T13:48:23Z",
+      "commit": "1970b1f",
+      "serviceWorkerCache": "rebrief-shell-d150d401904c",
+      "action": "Suggest items on this device, four sample notes",
+      "appReported": "Processed on this device. 12 suggestions from 4 sources added for your review. Nothing is confirmed until you confirm it.",
+      "suggestions": 12,
+      "confirmedByTheApp": 0,
+      "durationMs": 36694,
+      "privateMarkerInAnySuggestion": false,
+      "requestsMadeByThePageDuringRun": 0
+    },
+    {
+      "startedAtUtc": "2026-11-28T13:50:48Z",
+      "commit": "e792130",
+      "serviceWorkerCache": "rebrief-shell-c9f2b19c0665",
+      "action": "Suggest items on this device, four sample notes",
+      "appReported": "Processed on this device. 11 suggestions from 4 sources added for your review. Nothing is confirmed until you confirm it.",
+      "suggestions": 11,
+      "suggestionsPerNote": { "A": 3, "B": 4, "C": 2, "D": 2 },
+      "rejectedByValidation": 3,
+      "confirmedByTheApp": 0,
+      "durationMs": 20950,
+      "privateMarkerInAnySuggestion": false,
+      "requestsMadeByThePageDuringRun": 0,
+      "suggestionsAsShown": [
+        "Decision (A): Build an Android-first native client in Kotlin first.",
+        "Task (A): Offline reload and conflict recovery remain unfinished.",
+        "Task (A): End-to-end tests for Markdown and JSON export remain unfinished.",
+        "Decision (B): Prioritize desktop Chrome web app for v0.1.",
+        "Constraint (B): Raw field notes must stay on the device in browser storage only.",
+        "Constraint (B): Only excerpts approved by the owner may be sent to a cloud model.",
+        "Decision (B): The first milestone is a supervisor pilot across four districts.",
+        "Decision (C): Idea only, not decided: Maybe go back to Android first.",
+        "Question (C): Should exported JSON manifests include full passages or source hashes?",
+        "Task, reported complete (D): The ExportBundlePanel component exists locally.",
+        "Task (D): End-to-end export and offline reload have not been tested."
+      ]
+    },
+    {
+      "startedAtUtc": "2026-11-28T13:52:11Z",
+      "commit": "e792130",
+      "condition": "The app's own server was stopped before this run. The machine stayed online.",
+      "pageLoad": "Reloaded from the service worker cache. A request to the app's origin failed as unreachable.",
+      "action": "Suggest items on this device, one sample note that already had items",
+      "appReported": "processed on this device",
+      "suggestions": 0,
+      "rejectedByValidation": 0,
+      "requestsMadeByThePageDuringRun": 0
+    },
+    {
+      "startedAtUtc": "2026-11-28T13:53:00Z",
+      "startTimePrecision": "minute",
+      "commit": "e792130",
+      "condition": "The app's own server was still stopped.",
+      "action": "Settings > Diagnostics > Test on-device AI (fixed synthetic prompt, no project data)",
+      "appReported": "Processed on this device in 1404 ms.",
+      "sdkInferenceSource": "on_device",
+      "cloudModelRequestsObserved": 0
+    }
+  ],
+  "earlierSameDay": {
+    "windowUtc": "2026-11-28T12:31:38Z to 2026-11-28T12:32:13Z",
+    "served": "development server",
+    "sdkInferenceSource": "on_device",
+    "cloudModelRequestsObserved": 0,
+    "latenciesMs": [27900, 9800, 5300, 9100],
+    "note": "The first figure is the first run after the model was loaded."
+  },
+  "notShownByTheseRuns": [
+    "Which model generation ran. The flag 'Gemma 4 for Built-in AI' was off.",
+    "A run with the machine's network fully off.",
+    "The cloud path. No Firebase project was configured and no request went to a Google model endpoint.",
+    "App Check attestation.",
+    "A hosted copy of the app."
+  ]
+}

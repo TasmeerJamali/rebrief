@@ -8,145 +8,405 @@ import {
   transitionRecordLifecycle,
   type WorkspaceStateBundle,
 } from './ledger';
-import type { EvidenceRecord, Source, SourceRevision } from './types';
+import type { EvidenceRecord, Source, SourceRevision, Workspace } from './types';
 
 /**
- * Sentinel value placed ONLY in Source D (unselected material) to prove in both unit and
- * browser E2E tests that unselected source passages NEVER enter ApprovalPacket or cloud requests.
+ * Synthetic sample project. Everything here is fictional: the project, the people, the notes.
+ *
+ * The sentinel below appears only in Source D, inside a passage that no pre-written item quotes
+ * and that the walkthrough never selects. Tests use it to prove that unselected material does
+ * not reach an outgoing cloud request.
  */
 export const DEMO_UNSELECTED_PRIVATE_SENTINEL =
   'PRIVATE_SENTINEL_UNSELECTED_9941_DO_NOT_TRANSMIT';
 
+export const SAMPLE_REVIEWER_LABEL = 'Sample reviewer (pre-written)';
+
 export const SYNTHETIC_SAMPLE_SOURCES = {
   sourceA: {
-    title: 'Source A — Initial Plan: Kickoff Spec',
-    author: 'Maya Lin (Product Lead, fictional)',
+    fileName: 'source-a-initial-plan.md',
+    title: 'A - Kickoff notes: initial plan',
+    author: 'Maya Lin (fictional)',
     recordedDate: '2026-11-12',
     content: [
-      '# TrailBeacon Offline Field Log — Initial Kickoff Plan',
-      'Recorded: 2026-11-12 | Fictional Sample Material',
+      '# TrailBeacon field log - kickoff notes',
+      'Fictional sample material. Recorded 2026-11-12.',
       '',
-      'Goal: Help park trail crews record hazard repairs and generate clean shift handoffs.',
+      'Goal: help park trail crews record hazard repairs and hand a clean summary to the next shift.',
       '',
-      'Initial platform plan:',
+      'Platform plan:',
       'We will build an Android-first native client in Kotlin before touching any desktop browser UI.',
       '',
-      'Unfinished engineering work from kickoff:',
-      '- Offline reload persistence and conflict recovery remain unfinished.',
-      '- End-to-end Markdown and JSON export tests remain unfinished.',
+      'Still unfinished after kickoff:',
+      '- Offline reload and conflict recovery remain unfinished.',
+      '- End-to-end tests for Markdown and JSON export remain unfinished.',
     ].join('\n'),
   },
   sourceB: {
-    title: 'Source B — Approved Revision: Architecture Review',
-    author: 'Maya Lin & Dev Lead Omar (fictional)',
+    fileName: 'source-b-approved-revision-v1.md',
+    title: 'B - Decision record 04: approved platform change',
+    author: 'Maya Lin and Omar Reyes (fictional)',
     recordedDate: '2026-11-18',
     content: [
-      '# Architecture Decision Record #04 — Approved Platform Revision',
-      'Recorded: 2026-11-18 | Status: Approved by Project Owner | Fictional Sample Material',
+      '# Decision record 04 - approved platform change',
+      'Fictional sample material. Recorded 2026-11-18. Status: approved by the project owner.',
       '',
       'Approved decision:',
       'Prioritize a desktop Chrome web app for v0.1 and defer the native Android app until after the shift-lead workflow is validated.',
       '',
-      'Explicit reason for the change:',
+      'Reason for the change:',
       'Crew supervisors review and sign off handoffs on desktop Chrome laptops at the ranger station, and maintaining an Android build slowed schema iteration.',
       '',
-      'Privacy & data-handling constraints:',
-      'Raw field notes must remain local in browser IndexedDB and be analyzed strictly on-device.',
-      'Only user-approved excerpts inside an inspected packet may reach cloud models for continuation synthesis.',
+      'Data handling constraints:',
+      'Raw field notes must stay on the device in browser storage and be analyzed on-device only.',
+      'Only excerpts the owner has reviewed and approved may be sent to a cloud model.',
       '',
       'Rollout target:',
-      'Target milestone is the regional multi-park supervisor pilot across four districts.',
+      'The first milestone is a supervisor pilot across four districts.',
     ].join('\n'),
   },
   sourceC: {
-    title: 'Source C — Newer Brainstorm: Hallway Chat',
-    author: 'Samir (Prototype Contributor, fictional)',
+    fileName: 'source-c-newer-brainstorm.md',
+    title: 'C - Hallway brainstorm (newer, not approved)',
+    author: 'Sam Okafor (fictional)',
     recordedDate: '2026-11-24',
     content: [
-      '# Post-Standup Brainstorm Thread (Unapproved Notes)',
-      'Recorded: 2026-11-24 (newer than Source B, tentative) | Fictional Sample Material',
+      '# Post-standup brainstorm',
+      'Fictional sample material. Recorded 2026-11-24. These are loose ideas, nothing here was approved.',
       '',
-      ' Sam: Maybe we should return to Android first next week if there is spare time before the demo? Just tossing ideas around — definitely a brainstorm suggestion, not an approved reversal of ADR #04.',
+      'Sam: Maybe we should go back to Android first if there is spare time before the demo? Just an idea, not a reversal of decision record 04.',
       '',
       'Open question from the thread:',
-      'Should exported JSON manifests embed full quoted passages or only revision SHA-256 hashes when shared with external contractors?',
+      'Should exported JSON manifests include the full quoted passages, or only the source hashes, when shared with outside contractors?',
     ].join('\n'),
   },
   sourceD: {
-    title: 'Source D — Progress Note: Dev Log & Private Scratch',
-    author: 'Omar (Engineer, fictional)',
-    recordedDate: null, // Intentionally omitted: unknown dates stay unknown!
+    fileName: 'source-d-progress-and-private-scratch.md',
+    title: 'D - Progress note and private scratch',
+    author: 'Omar Reyes (fictional)',
+    recordedDate: null, // deliberately unknown: an undetermined date stays unknown
     content: [
-      '# Engineering Progress Scratchpad (Date Unknown)',
-      'Fictional Sample Material — Contains unselected private sentinel for disclosure testing',
+      '# Engineering progress note (date not recorded)',
+      'Fictional sample material.',
       '',
       'Component update:',
-      'An ExportBundlePanel UI component exists and renders Markdown preview locally.',
-      'Pasted build log: `[vite] built ExportBundlePanel.tsx in 384ms (0 warnings)`.',
+      'The ExportBundlePanel component exists and renders a Markdown preview locally.',
+      'Pasted build log: [vite] built ExportBundlePanel.tsx in 384ms (0 warnings).',
       '',
-      'Testing reality check:',
-      'End-to-end export verification and offline reload after service-worker caching have NOT been tested yet.',
+      'Testing status:',
+      'End-to-end export and offline reload have NOT been tested yet.',
       '',
-      'Private local scratch note (keep unselected — must never leave device):',
-      `Internal sandbox marker: ${DEMO_UNSELECTED_PRIVATE_SENTINEL}`,
-      'Local staging webhook: http://192.168.10.44:8080/internal-hook',
+      'Private scratch (keep on this device, do not share):',
+      `Sandbox marker: ${DEMO_UNSELECTED_PRIVATE_SENTINEL}`,
+      'Staging hook: http://192.168.10.44:8080/internal-hook',
     ].join('\n'),
   },
   sourceBRevisedReplacement: {
-    title: 'Source B — Approved Revision: Scoped Internal Demo Target (Rev 2)',
-    author: 'Maya Lin & Dev Lead Omar (fictional)',
+    fileName: 'source-b-scoped-demo-revision-v2.md',
+    title: 'B - Decision record 04: approved platform change',
+    author: 'Maya Lin and Omar Reyes (fictional)',
     recordedDate: '2026-11-27',
     changeSummary:
-      'Scoped rollout target down from four-district regional pilot to a single-station internal shift-lead demo; kept desktop Chrome and local-raw-notes constraints.',
+      'Rollout target narrowed from a four-district pilot to a single-station internal demo. Platform decision and data handling constraints unchanged.',
     content: [
-      '# Architecture Decision Record #04 (Revision 2) — Scoped Internal Demo Target',
-      'Recorded: 2026-11-27 | Status: Revised by Project Owner | Fictional Sample Material',
+      '# Decision record 04 (revision 2) - approved platform change',
+      'Fictional sample material. Recorded 2026-11-27. Status: revised by the project owner.',
       '',
       'Approved decision:',
       'Prioritize a desktop Chrome web app for v0.1 and defer the native Android app until after the shift-lead workflow is validated.',
       '',
-      'Explicit reason for the change:',
+      'Reason for the change:',
       'Crew supervisors review and sign off handoffs on desktop Chrome laptops at the ranger station, and maintaining an Android build slowed schema iteration.',
       '',
-      'Privacy & data-handling constraints:',
-      'Raw field notes must remain local in browser IndexedDB and be analyzed strictly on-device.',
-      'Only user-approved excerpts inside an inspected packet may reach cloud models for continuation synthesis.',
+      'Data handling constraints:',
+      'Raw field notes must stay on the device in browser storage and be analyzed on-device only.',
+      'Only excerpts the owner has reviewed and approved may be sent to a cloud model.',
       '',
       'Revised rollout target:',
-      'Scope the December release strictly to a single-station internal shift-lead demo rather than the four-district regional pilot.',
+      'The first milestone is a single-station internal demo for shift leads, not the four-district pilot.',
     ].join('\n'),
   },
 } as const;
 
+export const SAMPLE_WORKSPACE_NAME = 'TrailBeacon field log (sample)';
+export const SAMPLE_WORKSPACE_GOAL =
+  'Ship a dependable v0.1 shift-handoff workspace for trail supervisors, keeping raw notes on the device and export verified.';
+
+function findSampleSource(
+  sources: readonly Source[],
+  fileName: string,
+): Source | undefined {
+  return sources.find((s) => s.origin === 'sample' && s.fileName === fileName);
+}
+
+/** True when a project still holds the four untouched sample sources at revision 1. */
+export function canLoadPrewrittenSampleReview(bundle: {
+  workspace: Workspace;
+  sources: readonly Source[];
+  records: readonly EvidenceRecord[];
+}): boolean {
+  if (!bundle.workspace.isSampleWorkspace || bundle.records.length > 0) {
+    return false;
+  }
+  return (
+    [
+      SYNTHETIC_SAMPLE_SOURCES.sourceA,
+      SYNTHETIC_SAMPLE_SOURCES.sourceB,
+      SYNTHETIC_SAMPLE_SOURCES.sourceC,
+      SYNTHETIC_SAMPLE_SOURCES.sourceD,
+    ] as const
+  ).every((sample) => {
+    const src = findSampleSource(bundle.sources, sample.fileName);
+    return Boolean(src && src.status === 'active' && src.revisionIds.length === 1);
+  });
+}
+
 /**
- * Builds the reproducible synthetic sample workspace with Sources A, B, C, D imported
- * and an initial pre-seeded ledger state that demonstrates:
- * - Source A Android decision superseded by Source B Chrome web app decision (user-confirmed)
- * - Source C newer brainstorm Android idea kept in 'proposed' state with conflict link to Source B
- * - Source D export component note kept as 'reported_complete' / 'open' (NOT user-confirmed complete)
- * - Source D private sentinel record kept unaccepted/unselected so it never enters cloud packets
+ * Builds the pre-written review of the sample sources.
+ *
+ * These items were written by hand for the walkthrough. They carry origin 'sample' and a
+ * sample reviewer label, so the interface never presents them as model output or as the
+ * visitor's own confirmations. They exist so the review, handoff and change-review flow can be
+ * explored on a browser that has no on-device model.
  */
-export async function createSyntheticSampleWorkspaceBundle(
-  options?: { preseedReviewedLedger?: boolean; nowIso?: string },
-): Promise<WorkspaceStateBundle> {
-  const baseTime = options?.nowIso ?? '2026-11-27T10:00:00.000Z';
+export function buildPrewrittenSampleReview(bundle: {
+  workspace: Workspace;
+  sources: readonly Source[];
+  revisions: readonly SourceRevision[];
+}): EvidenceRecord[] {
+  const { workspace } = bundle;
+  const revOf = (src: Source): SourceRevision => {
+    const rev = bundle.revisions.find((r) => r.id === src.currentRevisionId);
+    if (!rev) {
+      throw new Error('Sample source revision is missing.');
+    }
+    return rev;
+  };
+  const need = (fileName: string): Source => {
+    const src = findSampleSource(bundle.sources, fileName);
+    if (!src) {
+      throw new Error('The sample sources were changed, so the pre-written review cannot be loaded.');
+    }
+    return src;
+  };
+
+  const srcA = need(SYNTHETIC_SAMPLE_SOURCES.sourceA.fileName);
+  const srcB = need(SYNTHETIC_SAMPLE_SOURCES.sourceB.fileName);
+  const srcC = need(SYNTHETIC_SAMPLE_SOURCES.sourceC.fileName);
+  const srcD = need(SYNTHETIC_SAMPLE_SOURCES.sourceD.fileName);
+  const revA = revOf(srcA);
+  const revB = revOf(srcB);
+  const revC = revOf(srcC);
+  const revD = revOf(srcD);
+
+  const confirm = (record: EvidenceRecord, source: Source, revision: SourceRevision, at: string) =>
+    acceptEvidenceRecord({
+      record,
+      actorLabel: SAMPLE_REVIEWER_LABEL,
+      source,
+      revision,
+      nowIso: at,
+    });
+
+  // A: the original Android-first decision (later replaced by B's decision)
+  const recAAndroid = confirm(
+    createManualRecord({
+      workspaceId: workspace.id,
+      type: 'decision',
+      statement: 'Build an Android-first native client in Kotlin before any desktop browser UI.',
+      rationale: 'Kickoff assumption, made before the supervisor workflow was reviewed.',
+      source: srcA,
+      revision: revA,
+      quotation:
+        'We will build an Android-first native client in Kotlin before touching any desktop browser UI.',
+      origin: 'sample',
+      nowIso: '2026-11-12T10:00:00.000Z',
+    }),
+    srcA,
+    revA,
+    '2026-11-12T10:05:00.000Z',
+  );
+
+  // B: the approved platform decision (replaces A's decision below)
+  const recBChrome = createManualRecord({
+    workspaceId: workspace.id,
+    type: 'decision',
+    statement:
+      'Prioritize a desktop Chrome web app for v0.1 and defer native Android until the shift-lead workflow is validated.',
+    rationale:
+      'Supervisors sign off handoffs on desktop Chrome laptops, and the Android build slowed schema iteration.',
+    source: srcB,
+    revision: revB,
+    quotation:
+      'Prioritize a desktop Chrome web app for v0.1 and defer the native Android app until after the shift-lead workflow is validated.',
+    origin: 'sample',
+    nowIso: '2026-11-18T11:00:00.000Z',
+  });
+
+  const recBLocalConstraint = confirm(
+    createManualRecord({
+      workspaceId: workspace.id,
+      type: 'constraint',
+      statement: 'Raw field notes stay on the device and are analyzed on-device only.',
+      rationale: 'Keeps unreviewed notes and scratch material from leaving the device.',
+      source: srcB,
+      revision: revB,
+      quotation:
+        'Raw field notes must stay on the device in browser storage and be analyzed on-device only.',
+      origin: 'sample',
+      nowIso: '2026-11-18T11:02:00.000Z',
+    }),
+    srcB,
+    revB,
+    '2026-11-18T11:05:00.000Z',
+  );
+
+  const recBRolloutTarget = confirm(
+    createManualRecord({
+      workspaceId: workspace.id,
+      type: 'decision',
+      statement: 'First milestone: a supervisor pilot across four districts.',
+      rationale: 'Rollout scope recorded in decision record 04.',
+      source: srcB,
+      revision: revB,
+      quotation: 'The first milestone is a supervisor pilot across four districts.',
+      origin: 'sample',
+      nowIso: '2026-11-18T11:04:00.000Z',
+    }),
+    srcB,
+    revB,
+    '2026-11-18T11:06:00.000Z',
+  );
+
+  // C: the newer, tentative idea. Deliberately left as a suggestion: newer text does not win.
+  const recCBrainstorm = createManualRecord({
+    workspaceId: workspace.id,
+    type: 'decision',
+    statement: 'Maybe go back to Android first if there is spare time before the demo.',
+    rationale: 'Tentative idea from a hallway chat. The note itself says it is not a reversal.',
+    source: srcC,
+    revision: revC,
+    quotation:
+      'Maybe we should go back to Android first if there is spare time before the demo? Just an idea, not a reversal of decision record 04.',
+    origin: 'sample',
+    nowIso: '2026-11-24T16:00:00.000Z',
+  });
+
+  const recCQuestion = transitionRecordLifecycle({
+    record: createManualRecord({
+      workspaceId: workspace.id,
+      type: 'question',
+      statement:
+        'Should exported JSON manifests include full quoted passages or only source hashes for outside contractors?',
+      source: srcC,
+      revision: revC,
+      quotation:
+        'Should exported JSON manifests include the full quoted passages, or only the source hashes, when shared with outside contractors?',
+      origin: 'sample',
+      nowIso: '2026-11-24T16:02:00.000Z',
+    }),
+    targetState: 'unresolved',
+    source: srcC,
+    revision: revC,
+    nowIso: '2026-11-24T16:05:00.000Z',
+  });
+
+  // D: a component "exists" and a build log was pasted. That is a report, not a verified result.
+  const recDExportReported = confirm(
+    createManualRecord({
+      workspaceId: workspace.id,
+      type: 'task',
+      statement: 'Finish the export panel (component exists; end-to-end export not yet tested).',
+      rationale: 'The pasted build log shows the file compiled. It does not show that export works.',
+      source: srcD,
+      revision: revD,
+      quotation: 'The ExportBundlePanel component exists and renders a Markdown preview locally.',
+      taskStatus: 'reported_complete',
+      origin: 'sample',
+      nowIso: '2026-11-26T09:00:00.000Z',
+    }),
+    srcD,
+    revD,
+    '2026-11-26T09:10:00.000Z',
+  );
+
+  const recDOfflineTask = confirm(
+    createManualRecord({
+      workspaceId: workspace.id,
+      type: 'task',
+      statement: 'Test end-to-end export and offline reload.',
+      source: srcD,
+      revision: revD,
+      quotation: 'End-to-end export and offline reload have NOT been tested yet.',
+      taskStatus: 'open',
+      origin: 'sample',
+      nowIso: '2026-11-26T09:02:00.000Z',
+    }),
+    srcD,
+    revD,
+    '2026-11-26T09:11:00.000Z',
+  );
+
+  let records: EvidenceRecord[] = [
+    recAAndroid,
+    recBChrome,
+    recBLocalConstraint,
+    recBRolloutTarget,
+    recCBrainstorm,
+    recCQuestion,
+    recDExportReported,
+    recDOfflineTask,
+  ];
+
+  // The Chrome decision replaces the Android-first decision by an explicit act, not by date.
+  records = supersedePriorRecord({
+    records,
+    priorRecordId: recAAndroid.id,
+    replacementRecordId: recBChrome.id,
+    actorLabel: SAMPLE_REVIEWER_LABEL,
+    sources: bundle.sources,
+    revisions: bundle.revisions,
+    nowIso: '2026-11-18T11:05:00.000Z',
+  });
+
+  // The newer brainstorm is linked to the approved decision for comparison. Linking decides nothing.
+  records = linkSuggestedConflict({
+    records,
+    recordAId: recBChrome.id,
+    recordBId: recCBrainstorm.id,
+  });
+
+  return records;
+}
+
+/**
+ * Creates the sample project: four fictional sources, and optionally the pre-written review.
+ */
+export async function createSyntheticSampleWorkspaceBundle(options?: {
+  includePrewrittenReview?: boolean;
+  nowIso?: string;
+}): Promise<WorkspaceStateBundle> {
+  const baseTimeMs = Date.parse(options?.nowIso ?? new Date().toISOString());
   const workspace = createWorkspace({
-    name: 'TrailBeacon Field Log (Synthetic Sample)',
-    goal: 'Deliver a reliable v0.1 shift-handoff web workspace for trail supervisors with strict local-first note privacy and verified export.',
+    name: SAMPLE_WORKSPACE_NAME,
+    goal: SAMPLE_WORKSPACE_GOAL,
     isSampleWorkspace: true,
-    sampleLabel: 'SYNTHETIC SAMPLE DATA — Fictional project, zero personal or employer data',
-    nowIso: baseTime,
+    sampleLabel: 'Synthetic sample: a fictional project with no real personal or company data.',
+    nowIso: new Date(baseTimeMs).toISOString(),
   });
 
   const sources: Source[] = [];
   const revisions: SourceRevision[] = [];
 
-  for (const raw of [
+  const sampleInputs = [
     SYNTHETIC_SAMPLE_SOURCES.sourceA,
     SYNTHETIC_SAMPLE_SOURCES.sourceB,
     SYNTHETIC_SAMPLE_SOURCES.sourceC,
     SYNTHETIC_SAMPLE_SOURCES.sourceD,
-  ]) {
+  ] as const;
+
+  for (let i = 0; i < sampleInputs.length; i += 1) {
+    const raw = sampleInputs[i]!;
     const added = await addSourceWithInitialRevision({
       workspace,
       existingSources: sources,
@@ -154,230 +414,30 @@ export async function createSyntheticSampleWorkspaceBundle(
       author: raw.author,
       recordedDate: raw.recordedDate,
       origin: 'sample',
+      fileName: raw.fileName,
       content: raw.content,
-      nowIso: baseTime,
+      // Distinct timestamps keep A, B, C, D in order after a reload.
+      nowIso: new Date(baseTimeMs + i * 1000).toISOString(),
     });
     sources.push(added.source);
     revisions.push(added.revision);
   }
 
-  if (options?.preseedReviewedLedger === false) {
-    return {
-      workspace,
-      sources,
-      revisions,
-      records: [],
-      snapshots: [],
-      cloudProposals: [],
-    };
-  }
-
-  const [srcA, srcB, srcC, srcD] = sources as [Source, Source, Source, Source];
-  const [revA, revB, revC, revD] = revisions as [
-    SourceRevision,
-    SourceRevision,
-    SourceRevision,
-    SourceRevision,
-  ];
-
-  // 1. Source A: Initial Android decision (will be superseded by Source B)
-  const recAAndroid = acceptEvidenceRecord({
-    record: createManualRecord({
-      workspaceId: workspace.id,
-      type: 'decision',
-      statement: 'Build an Android-first native client in Kotlin before any desktop browser UI.',
-      rationale: 'Initial kickoff assumption before supervisor workstation workflow review.',
-      source: srcA,
-      revision: revA,
-      quotation:
-        'We will build an Android-first native client in Kotlin before touching any desktop browser UI.',
-      nowIso: '2026-11-12T10:00:00.000Z',
-    }),
-    actorLabel: 'Project Owner (Sample)',
-    revisionForValidation: revA,
-    nowIso: '2026-11-12T10:05:00.000Z',
-  });
-
-  // 2. Source B: Approved Chrome web app decision (supersedes Source A)
-  const recBChromeDraft = createManualRecord({
-    workspaceId: workspace.id,
-    type: 'decision',
-    statement:
-      'Prioritize a desktop Chrome web app for v0.1 and defer native Android until shift-lead workflow validation.',
-    rationale:
-      'Supervisors review and sign off handoffs on desktop Chrome laptops at the ranger station; Android slowed schema iteration.',
-    source: srcB,
-    revision: revB,
-    quotation:
-      'Prioritize a desktop Chrome web app for v0.1 and defer the native Android app until after the shift-lead workflow is validated.',
-    nowIso: '2026-11-18T11:00:00.000Z',
-  });
-
-  // 3. Source B: Privacy constraints (accepted)
-  const recBLocalConstraint = acceptEvidenceRecord({
-    record: createManualRecord({
-      workspaceId: workspace.id,
-      type: 'constraint',
-      statement:
-        'Keep raw field notes local in IndexedDB with on-device analysis; transmit only user-approved packet excerpts to cloud synthesis.',
-      rationale: 'Prevents raw private notes and unreviewed scratch material from leaving the device.',
-      source: srcB,
-      revision: revB,
-      quotation:
-        'Raw field notes must remain local in browser IndexedDB and be analyzed strictly on-device.',
-      nowIso: '2026-11-18T11:02:00.000Z',
-    }),
-    actorLabel: 'Project Owner (Sample)',
-    revisionForValidation: revB,
-    nowIso: '2026-11-18T11:05:00.000Z',
-  });
-
-  // 4. Source B: Rollout target decision (accepted — will become needs_review when Source B is replaced!)
-  const recBRolloutTarget = acceptEvidenceRecord({
-    record: createManualRecord({
-      workspaceId: workspace.id,
-      type: 'decision',
-      statement: 'Target the four-district regional supervisor pilot for the initial milestone.',
-      rationale: 'Initial rollout scope recorded in ADR #04 rev 1.',
-      source: srcB,
-      revision: revB,
-      quotation:
-        'Target milestone is the regional multi-park supervisor pilot across four districts.',
-      nowIso: '2026-11-18T11:04:00.000Z',
-    }),
-    actorLabel: 'Project Owner (Sample)',
-    revisionForValidation: revB,
-    nowIso: '2026-11-18T11:06:00.000Z',
-  });
-
-  // 5. Source C: Newer tentative brainstorm (MUST stay 'proposed', NOT override Source B!)
-  const recCBrainstorm: EvidenceRecord = {
-    ...createManualRecord({
-      workspaceId: workspace.id,
-      type: 'decision',
-      statement: 'Possibly return to Android first next week if spare time opens up before demo.',
-      rationale: 'Tentative hallway brainstorm; explicitly not an approved reversal of ADR #04.',
-      source: srcC,
-      revision: revC,
-      quotation:
-        'Maybe we should return to Android first next week if there is spare time before the demo? Just tossing ideas around — definitely a brainstorm suggestion, not an approved reversal of ADR #04.',
-      nowIso: '2026-11-24T16:00:00.000Z',
-    }),
-    origin: 'on_device_ai',
-  };
-
-  // 6. Source C: Open question (unresolved / accepted question)
-  const recCQuestion = transitionRecordLifecycle({
-    record: {
-      ...createManualRecord({
-        workspaceId: workspace.id,
-        type: 'question',
-        statement:
-          'Should exported JSON manifests embed full quoted passages or only revision SHA-256 hashes for external contractors?',
-        source: srcC,
-        revision: revC,
-        quotation:
-          'Should exported JSON manifests embed full quoted passages or only revision SHA-256 hashes when shared with external contractors?',
-        nowIso: '2026-11-24T16:02:00.000Z',
-      }),
-      origin: 'on_device_ai',
-    },
-    targetState: 'unresolved',
-    nowIso: '2026-11-24T16:05:00.000Z',
-  });
-
-  // 7. Source D: Export component reported built, but E2E export & offline reload NOT tested
-  const recDExportReported = acceptEvidenceRecord({
-    record: {
-      ...createManualRecord({
-        workspaceId: workspace.id,
-        type: 'task',
-        statement:
-          'Verify ExportBundlePanel end-to-end Markdown/JSON export (component compiled, E2E test not yet run).',
-        rationale:
-          'Pasted Vite build log shows compilation only, not verified E2E export behavior.',
-        source: srcD,
-        revision: revD,
-        quotation:
-          'An ExportBundlePanel UI component exists and renders Markdown preview locally.',
-        taskStatus: 'reported_complete',
-        nowIso: '2026-11-26T09:00:00.000Z',
-      }),
-      origin: 'on_device_ai',
-    },
-    actorLabel: 'Project Owner (Sample)',
-    revisionForValidation: revD,
-    nowIso: '2026-11-26T09:10:00.000Z',
-  });
-
-  const recDOfflineTask = acceptEvidenceRecord({
-    record: {
-      ...createManualRecord({
-        workspaceId: workspace.id,
-        type: 'task',
-        statement: 'Run end-to-end export verification and offline service-worker reload test.',
-        source: srcD,
-        revision: revD,
-        quotation:
-          'End-to-end export verification and offline reload after service-worker caching have NOT been tested yet.',
-        taskStatus: 'open',
-        nowIso: '2026-11-26T09:02:00.000Z',
-      }),
-      origin: 'on_device_ai',
-    },
-    actorLabel: 'Project Owner (Sample)',
-    revisionForValidation: revD,
-    nowIso: '2026-11-26T09:11:00.000Z',
-  });
-
-  // 8. Source D: Unaccepted private scratch item containing sentinel (never accepted, never selected)
-  const recDPrivateScratch: EvidenceRecord = {
-    ...createManualRecord({
-      workspaceId: workspace.id,
-      type: 'constraint',
-      statement: `Keep internal sandbox marker ${DEMO_UNSELECTED_PRIVATE_SENTINEL} local only.`,
-      source: srcD,
-      revision: revD,
-      quotation: `Internal sandbox marker: ${DEMO_UNSELECTED_PRIVATE_SENTINEL}`,
-      nowIso: '2026-11-26T09:03:00.000Z',
-    }),
-    origin: 'on_device_ai',
-  };
-
-  let records: EvidenceRecord[] = [
-    recAAndroid,
-    recBChromeDraft,
-    recBLocalConstraint,
-    recBRolloutTarget,
-    recCBrainstorm,
-    recCQuestion,
-    recDExportReported,
-    recDOfflineTask,
-    recDPrivateScratch,
-  ];
-
-  // Explicitly mark Source A Android decision superseded by Source B Chrome web app decision
-  records = supersedePriorRecord({
-    records,
-    priorRecordId: recAAndroid.id,
-    replacementRecordId: recBChromeDraft.id,
-    actorLabel: 'Project Owner (Sample)',
-    nowIso: '2026-11-18T11:05:00.000Z',
-  });
-
-  // Link suggested conflict between accepted Source B Chrome decision and proposed Source C brainstorm
-  records = linkSuggestedConflict({
-    records,
-    recordAId: recBChromeDraft.id,
-    recordBId: recCBrainstorm.id,
-  });
-
-  return {
+  const base: WorkspaceStateBundle = {
     workspace,
     sources,
     revisions,
-    records,
+    records: [],
     snapshots: [],
     cloudProposals: [],
+  };
+
+  if (!options?.includePrewrittenReview) {
+    return base;
+  }
+
+  return {
+    ...base,
+    records: buildPrewrittenSampleReview(base),
   };
 }

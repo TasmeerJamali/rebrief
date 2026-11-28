@@ -1,15 +1,15 @@
-# Architecture Decision Record #04 (Revision 2) — Scoped Internal Demo Target
-Recorded: 2026-11-27 | Status: Revised by Project Owner | Fictional Sample Material
+# Decision record 04 (revision 2) - approved platform change
+Fictional sample material. Recorded 2026-11-27. Status: revised by the project owner.
 
 Approved decision:
 Prioritize a desktop Chrome web app for v0.1 and defer the native Android app until after the shift-lead workflow is validated.
 
-Explicit reason for the change:
+Reason for the change:
 Crew supervisors review and sign off handoffs on desktop Chrome laptops at the ranger station, and maintaining an Android build slowed schema iteration.
 
-Privacy & data-handling constraints:
-Raw field notes must remain local in browser IndexedDB and be analyzed strictly on-device.
-Only user-approved excerpts inside an inspected packet may reach cloud models for continuation synthesis.
+Data handling constraints:
+Raw field notes must stay on the device in browser storage and be analyzed on-device only.
+Only excerpts the owner has reviewed and approved may be sent to a cloud model.
 
 Revised rollout target:
-Scope the December release strictly to a single-station internal shift-lead demo rather than the four-district regional pilot.
+The first milestone is a single-station internal demo for shift leads, not the four-district pilot.

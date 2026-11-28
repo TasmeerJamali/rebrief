@@ -1,99 +1,201 @@
-# Rebrief — Firebase #BuildHybridAI 2026 Submission Package
+# Rebrief: submission notes for Firebase #BuildHybridAI 2026
 
-- **Project Title:** Rebrief
-- **Tagline:** Review what changed before your next AI session.
-- **Category / Target Platform:** Desktop Web Application (Google Chrome v139+, optionally installable as an offline-capable PWA)
-- **Public Repository:** https://github.com/TasmeerJamali/rebrief
-- **Open-Source License:** Apache License 2.0 (`LICENSE` & `NOTICE` in repository root)
-- **Contest Window Disclosure:** **100% newly built during the contest submission period** (November 11 – November 30, 2026; zero pre-existing Rebrief code).
+Text for the Devpost form, plus an honest list of what is and is not done.
+Last updated: November 28, 2026.
 
----
+Hackathon facts below were read on the Devpost page on November 28, 2026: submissions close
+November 30, 2026 at 2:00 PM Pacific time; the video must be 3 minutes or less; the repository
+must be public with a visible open-source license; a hosted URL is strongly encouraged; the four
+judging criteria carry equal weight.
 
-## 1. Elevator Pitch & Problem Statement
+## Before submitting
 
-### Who It Is For
-Developers, technical leads, and solo project owners returning to unfinished work after a context switch—or handing work from one AI coding assistant to another.
+Done:
 
-### The Problem
-Real engineering history is messy: old chat transcripts, abandoned architecture plans, tentative hallway brainstorms, pasted compiler logs, and private local notes. Today's "session memory" tools make two dangerous mistakes:
-1. **Silent State Drift:** Dumping raw transcripts into a new session—or sorting notes by newest timestamp—lets a tentative Friday brainstorm silently overwrite a Tuesday human-approved architecture decision, or treats *"the component compiled"* as *"end-to-end tests passed."*
-2. **Unbounded Raw Disclosure:** Sending entire raw chat logs and scratchpads to cloud models leaks unselected credentials, internal URLs, and unreviewed scratch notes.
+- [x] Public repository with the Apache-2.0 license at the top level
+- [x] No keys, tokens, `.env` files or personal data in the repository or its history
+- [x] All sample content is fictional and says so in the app
+- [x] On-device path run for real in desktop Chrome and recorded in [evidence/README.md](evidence/README.md)
+- [x] Unit tests, browser tests and the bundle check pass (see the pull request for the last run)
 
-### Our Hypothesis
-Rebrief does **not** claim to have invented memory, citations, or versioning, nor to have eliminated model hallucinations. Our product hypothesis is narrower and verifiable: **a calm, explicit change-review workflow—where AI extracts grounded proposals locally and humans confirm current decisions before handoff—earns repeated trust between coding sessions.**
+Not done yet (each needs the author):
 
----
+- [ ] Firebase project created and the cloud path checked with real App Check
+      ([FIREBASE_SETUP.md](FIREBASE_SETUP.md), steps 1 to 6)
+- [ ] App deployed to Firebase Hosting and the cloud path checked on the hosted origin (step 7)
+- [ ] Chrome flag "Gemma 4 for Built-in AI" enabled and one real run recorded with it on
+- [ ] One real run with the network fully off (Wi-Fi off, then "Suggest items on this device")
+- [ ] Demo video recorded from [DEMO_SCRIPT.md](DEMO_SCRIPT.md), uploaded to YouTube
+- [ ] Hosted URL and video link filled in below
+- [ ] Check whether the rules ask for a note on the use of AI coding tools, and add one if so
 
-## 2. Demonstrated Features
+## Links
 
-1. **Gate 1 Hybrid Capability & Privacy Diagnostics:**
-   - Detects desktop Chrome version, `window.LanguageModel` availability, network state, Firebase AI Logic configuration, and App Check attestation status.
-   - Provides an explicit **Prepare local AI** user-gesture flow (`model.initializeDeviceModel(onProgress)`) and separate real probes for `ONLY_ON_DEVICE` and `ONLY_IN_CLOUD`, recording actual observed `response.inferenceSource` receipts in IndexedDB.
-2. **Bounded On-Device Candidate Extraction (`ONLY_ON_DEVICE`):**
-   - Imports UTF-8 pasted text, `.txt`, and `.md` sources into local **IndexedDB** under a visible input budget (**5 active sources × 20,000 characters max**, rejecting oversized or non-UTF-8 inputs clearly rather than truncating).
-   - Splits sources into conservative per-request chunks (default **3,000 chars**, respecting the 9,216-token on-device window) and runs single-turn structured JSON extraction strictly on-device.
-   - Deterministically validates every extracted quotation against the stored immutable `SourceRevision` (`exact_unique`, `exact_ambiguous`, or `unverified`). Exact matches prove words exist in a source—never factual truth or user approval.
-3. **Decision Ledger, Conflict Split View & Explicit Task Completion:**
-   - Every AI-extracted item starts as **`proposed`**, never confirmed truth.
-   - Suggested conflicts (such as a newer tentative brainstorm vs. an earlier accepted decision) display **both verbatim source passages side by side** in the Evidence Drawer.
-   - Prior accepted decisions are only replaced via explicit **Supersede** confirmation, preserving full historical auditability.
-   - Task completion is tracked separately from record acceptance (`open`, `reported_complete`, `user_confirmed_complete`); AI output is clamped so it can never mark a task `user_confirmed_complete`.
-4. **Immutable `ApprovalPacket` & Cloud Continuation Synthesis (`ONLY_IN_CLOUD`):**
-   - Displays the **exact outgoing model-input prompt** (instructions, goal, selected statements, source titles, and supporting quotations) for redaction or editing prior to approval, assisted by heuristic pattern warnings (with an explicit notice that heuristic warnings are not automatic anonymization).
-   - Freezes consent into an immutable **`ApprovalPacket`** signed with a SHA-256 hash. Editing a single character invalidates approval.
-   - `cloudSynthesizer.ts` accepts **only** `ApprovalPacket` and has zero imports from IndexedDB or `Source`/`SourceRevision` storage. Cloud output is validated to reject invented or foreign record IDs and stays a clearly labeled **Advisory Continuation Proposal**.
-5. **Conservative Change Review & Local Offline Export:**
-   - Replacing or deleting a source preserves its logical `source.id`, creates an immutable `SourceRevision` SHA-256 hash, transitions dependent records to **`Needs Review`**, and immediately marks dependent `HandoffSnapshot`s **`NEEDS REVIEW — STALE`** (never claiming `CURRENT`).
-   - Unchanged passages in a revised source can be reaffirmed and relinked to the new revision in one click.
-   - Exports deterministic **Markdown (`.md`)** and **JSON Manifest (`.json`)** snapshots locally and works across **offline reloads** via a minimal application-shell Service Worker (`public/sw.js`).
+- Repository: <https://github.com/TasmeerJamali/rebrief>
+- Hosted app: not deployed yet
+- Video: not recorded yet
 
----
+## Name and tagline
 
-## 3. Why the Local / Cloud Split Is Meaningful
+**Rebrief**. Review what changed before your next AI session.
 
-| Capability | Mode | Why This Execution Location Is Required |
+## Short description
+
+Rebrief turns scattered project notes into a handoff you can trust. Chrome's built-in model reads
+your notes on your device and suggests decisions, tasks and open questions, each tied to the
+exact sentence it came from. You confirm what is current. When a note changes, the items that
+relied on it come back for review and the old handoff says it is stale. A cloud model can suggest
+next steps, but only from text you approved word for word.
+
+## Inspiration
+
+Coming back to a half-finished project, or switching coding assistants, I kept doing the same
+unsafe thing: pasting old chats and notes into a new session and hoping the model would sort out
+which decision still stands. It usually trusts whatever is newest. A hallway "maybe we should go
+back to Android" beats the decision record that was actually approved, and "the component exists"
+quietly becomes "the feature is done". The notes also hold things that should never leave the
+laptop.
+
+What was missing was not memory. It was a moment of review: see what changed, look at the
+sentence behind each claim, and say which one is current.
+
+## What it does
+
+- **Reads notes on the device.** Paste text or add `.txt` and `.md` files. Chrome's built-in
+  model proposes decisions, constraints, tasks and open questions.
+- **Keeps every proposal a suggestion** until a person confirms it. Each item shows the passage
+  it quotes, highlighted in the stored note, with a plain status such as *Quote found* or
+  *Quote not found*.
+- **Makes conflicts a choice.** Two items side by side, nothing preselected. A newer note never
+  replaces an approved decision on its own.
+- **Separates "reported" from "done".** A note or build log saying something was built only makes
+  a task *Reported complete*. Only the user can confirm it is done.
+- **Reviews change.** Replace or delete a note and every item that cited it returns to review.
+  A saved handoff is marked *Stale - needs review*, on screen and in every export.
+- **Produces a readable handoff**: goal, decisions with their evidence, constraints, open work,
+  open questions, superseded items and source hashes. Copy it or download Markdown or JSON.
+- **Asks the cloud only with consent.** For next-step suggestions the user picks confirmed items,
+  reads the exact text, approves it and sends it. The reply is shown apart and changes nothing.
+- **Works offline** after the first visit, including on-device reading once the model is there.
+
+## How it uses hybrid AI
+
+The split between device and cloud is a privacy boundary, not a speed trick.
+
+| Job | Mode | Why |
 | --- | --- | --- |
-| Raw source candidate extraction (decisions, constraints, tasks, questions) | `InferenceMode.ONLY_ON_DEVICE` | Raw chats and scratchpads often contain unselected private notes, local URLs, or unvetted ideas. We **never** pass raw sources to `PREFER_ON_DEVICE` because `PREFER_ON_DEVICE` automatically falls back to cloud inference if the local model is downloading or unavailable. Local execution also works offline after preparation at zero per-token cost. |
-| Cross-record continuation synthesis | `InferenceMode.ONLY_IN_CLOUD` (`gemini-4-hydrogen`) | Synthesizing a prioritized next-session continuation plan and cross-checking open risks across multiple accepted records benefits from stronger cloud reasoning—strictly **after** the user inspects, redacts, and cryptographically binds the exact outgoing `ApprovalPacket`. |
+| Reading raw notes | Firebase AI Logic, `ONLY_ON_DEVICE` | Raw notes contain scratch and private details. They are never given to a mode that may answer from the cloud. Works with no connection. |
+| What can leave | Nothing, until the user approves it | Only the items the user ticks and, unless left out, the sentences they quote. The exact text is shown first. |
+| Suggesting next steps | Firebase AI Logic, `ONLY_IN_CLOUD`, with App Check | Planning across several confirmed items benefits from a larger model, and by then the user has approved the exact text. |
 
----
+`PREFER_ON_DEVICE` and `PREFER_IN_CLOUD` are not used anywhere. If the on-device model is not
+available, the app says so and offers manual review. It does not read the notes somewhere else.
 
-## 4. Technical Implementation & Real Engineering Challenges Solved
+Around the two calls:
 
-- **Stack:** React `19.3.1`, TypeScript `5.9.3`, Vite `8.4.0`, IndexedDB (`idb@8.0.4`), Firebase JS SDK `13.4.0` (`firebase/app`, `firebase/app-check`, `firebase/ai`), Vitest `5.1.2`, Playwright `1.65.1`. Business logic (`src/domain/`) has zero React imports.
-- **Challenge 1 — Discovering & Mitigating a Privacy Fallback Edge Case in `@firebase/ai@13.4.0`:**
-  While inspecting `node_modules/@firebase/ai/dist/esm/index.esm.js` (`chromeAdapterFactory` and `callCloudOrDevice`), we discovered that if `window.LanguageModel` is `undefined` (for example in a non-Chrome browser), `chromeAdapter` is `undefined`, causing `callCloudOrDevice` to execute `inCloudCall()` *even when `mode` was set to `InferenceMode.ONLY_ON_DEVICE`*. To guarantee our zero-fallback privacy promise, `onDeviceExtractor.ts` runs an explicit `assertLocalPromptApiAvailable()` pre-flight guard before calling the SDK and verifies `response.inferenceSource === InferenceSource.ON_DEVICE` (`"on_device"`) afterward.
-- **Challenge 2 — `defaultExpectedInputs` Multimodal Trap on Stock Desktop Chrome:**
-  `@firebase/ai@13.4.0` defaults `onDeviceParams.createOptions.expectedInputs` to include `{ type: "image" }`. On Chrome profiles where text Prompt API is enabled without multimodal image input, `availability()` returns `"unavailable"`. Explicitly configuring `expectedInputs: [{ type: "text", languages: ["en"] }]` unlocks text-only Gemini Nano sessions cleanly.
-- **Challenge 3 — Chrome 158 Flag Naming & Playwright Automation Isolation:**
-  Official documentation still cites `chrome://flags/#prompt-api-for-gemini-nano-multimodal-input`, whereas installed Chrome `158.0.8127.38` exposes `chrome://flags/#prompt-api` and `chrome://flags/#prompt-api-multimodal-input`. Furthermore, Playwright's default `launchPersistentContext` injects `--disable-features=...,OptimizationHints`, artificially forcing `LanguageModel.availability()` to report `"unavailable"`. Launching clean Chrome via CDP without `--disable-features=OptimizationHints` accurately reflects real end-user Chrome behavior.
-- **Challenge 4 — November 2026 App Check Auto-Enforcement & December 1 Model Deprecation:**
-  Firebase automatically enforced App Check across Firebase AI Logic projects on November 2, 2026, and `gemini-2.5-*` Developer API models auto-reroute starting December 1, 2026 (right before judging on December 10–16). Rebrief initializes `ReCaptchaEnterpriseProvider` *before* `getAI(app)` so `AIService` binds `app-check-internal` at construction, gates `FIREBASE_APPCHECK_DEBUG_TOKEN` strictly to `import.meta.env.DEV`, and targets stable `gemini-4-hydrogen`.
-- **Compliance Clarification Note (Gemini Nano Generation & Automated Sandbox Observation):**
-  Devpost materials reference *Gemini Nano 4* for Web/Android, while Firebase Web hybrid docs reference Chrome's *Prompt API (Gemini Nano)*. During live Gate 1 verification on Chrome `158.0.8127.38` (Windows 11, NVIDIA GeForce RTX 5060 `7,895 MiB` VRAM, `performance_class: 6` / `VeryHigh`), clicking **Prepare local AI** (`model.initializeDeviceModel(onProgress)`) completed a real `0% -> 100%` download of `OptGuideOnDeviceModel/2025.8.21.1028` (`BaseModelSpec.name: "v3Nano"`, `2025.08.14.1358`) and transitioned `LanguageModel.availability()` from `DOWNLOADABLE` to `AVAILABLE`, while `chrome://on-device-internals` separately listed `gemma4_component` (`2026.11.3.1140`) under an internal `prompt_api_gemma4` use case. Web APIs only expose `response.inferenceSource` (`"on_device"` / `"in_cloud"`), not a Nano version number. Rebrief displays honest execution-source telemetry without inventing a fake "Nano 4" badge, and notes this naming discrepancy for organizer clarity. (Note: when Chrome is spawned inside a restricted Windows CLI/agent sandbox job object rather than launched interactively from the desktop, Windows blocks Chrome's nested `OnDeviceModelService` GPU sandbox utility; Rebrief detects the resulting `InvalidStateError` and fails closed with zero cloud fallback.)
+- A response is used only if the SDK reports the expected `inferenceSource`.
+- The on-device path runs on its own Firebase app with placeholder credentials and an
+  unroutable base URL, so a mistake could not deliver notes to a server.
+- Before the cloud call the app asks App Check for a token. If none is issued, the approved
+  text is not sent at all.
+- The approved text is frozen and hashed. Editing it, or changing the items behind it, cancels
+  the approval. This is checked again at the last moment before the text is transmitted.
+- The cloud reply is validated: any suggestion that cites an item outside the approved text is
+  dropped.
+- A reply that arrives late stays with the project that asked for it.
 
----
+## How it was built
 
-## 5. Judge Testing Instructions (Free Access Through Dec 17, 2026, 03:00 PKT)
+React 19, TypeScript and Vite. Firebase JS SDK 13.4.0 for Firebase AI Logic and App Check;
+Firebase Hosting for deployment. IndexedDB for storage, with immutable, SHA-256-hashed source
+revisions. A small service worker for the offline app shell. All rules live in plain functions
+under `src/domain/` with no UI dependency, which is what makes them testable: 135 unit tests and
+20 browser tests on the production build.
 
-1. **Open Hosted URL (or Run Locally via `npm ci && npm run dev`)** in **Desktop Google Chrome v139+**.
-2. **(Optional — Enable On-Device Chrome AI):** Ensure `chrome://flags/#prompt-api` / `#prompt-api-multimodal-input` is **Enabled**, open **Capability Gate & Diagnostics**, and click **Prepare local AI** -> **Run ONLY_ON_DEVICE Probe** to observe `ON_DEVICE`. *(Even without local Chrome flags enabled, 100% of manual workspace review, conflict inspection, invalidation, and Markdown/JSON export works immediately.)*
-3. **Walk the Reproducible Sample Flow (< 90 seconds):**
-   - Click **Load Synthetic Sample (A–D)** in the top bar (loads fictional *TrailBeacon* sources from `src/domain/sampleData.ts`; standalone `.md` files are also in [`sample-data/`](./sample-data/)).
-   - On the **Proposed** tab, click **Compare Both Passages** on Source C's newer Android brainstorm to see it side-by-side against Source B's accepted Chrome decision.
-   - Click **Prepare Handoff & Export** -> **Review Outgoing Cloud Packet** to inspect the exact outgoing payload (confirming Source D's `PRIVATE_SENTINEL_UNSELECTED_9941_DO_NOT_TRANSMIT` is absent), click **Approve Exact Outgoing Packet**, and run **Generate Cloud Continuation (`ONLY_IN_CLOUD`)** -> **Create Handoff Snapshot**.
-   - Return to **Review Workspace**, click **Replace** on Source B -> **Load Synthetic Sample Rev 2** -> **Save**. Observe the **3 items require Change Review** alert and verify Snapshot #1 immediately displays **NEEDS REVIEW — STALE**.
-   - Reaffirm/revise the 3 items, create Snapshot #2, and click **Export .md** and **Export .json Manifest**.
+## Challenges
 
----
+- **`ONLY_ON_DEVICE` is not a guarantee by itself.** In `firebase` 13.4.0, when the browser has
+  no `LanguageModel` global, a model created in that mode sends its request to the cloud. A unit
+  test pins this down, and the app adds its own guards (see the README).
+- **Real model output is messy.** On the sample notes the real on-device model invented
+  questions the notes never ask, called a milestone "reported complete", and made a suggestion
+  out of a line labelled private. Each of these became a small text rule that runs after the
+  model answers and keeps a label only where the quoted words support it.
+- **"Stale" has many causes.** A handoff goes stale when a source is replaced, deleted or added,
+  when an included item is edited, retyped, rejected or superseded, when a task state or the goal
+  changes, or when attached suggestions go out of date. Freshness is computed live from the
+  project every time instead of being stored.
+- **A click that did two things.** Browser tests found that "Revise item" opened the editor and
+  confirmed the item in the same click, because the button turned into the form's submit button
+  while its click was still being handled. Only a test in a real browser could catch it.
+- **A debug token that could have shipped.** A token left in `.env.local` was being copied into
+  production builds. The build now removes it and fails if the token text is found in its output.
+- **A second pair of eyes.** An independent review of the branch before merging found more: a
+  second tab holding an older copy could overwrite newer work, a held shortcut key confirmed item
+  after item, the offline copy of the app could be replaced by one of its own files, and a note
+  could add headings of its own to the exported handoff. Each was reproduced with a test first
+  and then fixed.
 
-## 6. Final Contest Compliance Checklist
+## What I am proud of
 
-- [x] **Submission Deadline Verified:** Before December 1, 2026, 03:00 Asia/Karachi (November 30, 2026, 14:00 PST).
-- [x] **Target Platform:** Desktop Chrome Web Application (with optional PWA manifest & offline shell Service Worker).
-- [x] **Runtime Firebase AI Logic Integration:** Uses `firebase@13.4.0` (`firebase/ai` `getAI`, `getGenerativeModel`, `GoogleAIBackend`, `InferenceMode.ONLY_ON_DEVICE`, `InferenceMode.ONLY_IN_CLOUD`, `Schema`, `initializeDeviceModel`).
-- [x] **Firebase App Check Enforced:** Uses `firebase/app-check` (`initializeAppCheck`, `ReCaptchaEnterpriseProvider`), debug tokens strictly excluded from production builds and source control.
-- [x] **English Support:** Full UI, sample dataset, documentation, and `< 3 min` YouTube demo script (`DEMO_SCRIPT.md`) in English.
-- [x] **Open-Source License:** Apache-2.0 (`LICENSE`) and third-party attributions (`NOTICE`) in repository root.
-- [x] **Truthful Contest Work Disclosure:** 100% original implementation built during the contest window; real vs. mocked tests explicitly separated.
-- [x] **Free Judge Access Window:** Static Firebase Hosting + free-tier Gemini Developer API (`gemini-4-hydrogen`, billing not required) remain free of charge for judges through December 17, 2026, 03:00 PKT.
+- The comparison view: two passages, one explicit choice, a sentence that says what will happen.
+- The approval dialog: the exact text, character for character, before anything is sent.
+- That the claims are checkable: every promise in the README names the code that enforces it and
+  the test that checks it, and the evidence file separates real runs from synthetic tests.
+
+## What I learned
+
+Hybrid AI is most useful when the boundary means something to the user. "Your notes are read
+here, and only this text goes there" is a boundary a person can check. Fallback modes blur it.
+
+## What is next
+
+- A real run of the cloud path and a hosted copy (see the list at the top).
+- A Content-Security-Policy that pins the page to its own origin plus the Firebase and reCAPTCHA
+  hosts, once checked against the real reCAPTCHA flow.
+- Import from more places: a folder of notes, a pasted chat export with speakers kept apart.
+- A diff view between two revisions of the same note.
+- Letting a handoff be re-imported to see what has changed since it was written.
+
+## Judging criteria
+
+- **Technological implementation.** Firebase AI Logic in both modes with App Check, structured
+  output on both sides, validation of every model answer, and a tested answer to the question
+  "what exactly left the device?".
+- **Design.** A quiet document-like workspace with one primary action per view, distinct words
+  for distinct facts (Confirmed, Quote found, Reported complete, Needs review), keyboard review,
+  and layouts checked at four sizes.
+- **Potential impact.** Anyone who works with AI assistants across sessions has this problem
+  daily. The handoff is plain Markdown, so it works with any assistant.
+- **Quality of the idea.** The point is not another memory feature. It is a review step for
+  change, with the on-device model doing the reading and the person keeping the authority.
+
+## Testing instructions for judges
+
+No account and no keys are needed for anything except the optional cloud step.
+
+1. Open the app in desktop Chrome (hosted URL above, or `npm ci && npm run dev`).
+2. Choose **Try sample project**. Four fictional notes are loaded.
+3. Go to **Review**.
+   - With Chrome's built-in model available: **Suggest items on this device**.
+     (To enable it: `chrome://flags`, "Gemma 4 for Built-in AI", relaunch.)
+   - Without it: **Load the pre-written sample review**. These items were typed by hand and are
+     labelled as not model output.
+4. Open an item to see its evidence. Confirm some with **Confirm** or the **C** key.
+5. Open the item about going back to Android and choose **Compare**. Pick which one is current.
+6. Go to **Handoff**, choose **Save handoff**, then **Copy handoff** or **Download**.
+7. Go to **Sources**, open note B, choose **... > Replace with a new revision > Use the sample
+   revision 2 > Save new revision**. The items that cited it return to **Needs review** and the
+   handoff is marked stale.
+8. Optional, needs the hosted app or your own Firebase project: **Handoff > Suggest next steps**,
+   tick items, read the text, **Approve this content**, **Send to cloud**.
+9. **Settings > Diagnostics** runs one fixed synthetic request on each side and reports what was
+   observed.
+
+## Disclosures
+
+- The repository's first commit is dated November 28, 2026. Nothing was reused from earlier work.
+- All sample content is fictional.
+- As of November 28, 2026 the cloud path has been tested only against synthetic endpoints, the
+  app is not deployed, and the real on-device runs did not use the Gemma 4 flag. Details are in
+  [evidence/README.md](evidence/README.md).

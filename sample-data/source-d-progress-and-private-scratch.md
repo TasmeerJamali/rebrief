@@ -1,13 +1,13 @@
-# Engineering Progress Scratchpad (Date Unknown)
-Fictional Sample Material — Contains unselected private sentinel for disclosure testing
+# Engineering progress note (date not recorded)
+Fictional sample material.
 
 Component update:
-An ExportBundlePanel UI component exists and renders Markdown preview locally.
-Pasted build log: `[vite] built ExportBundlePanel.tsx in 384ms (0 warnings)`.
+The ExportBundlePanel component exists and renders a Markdown preview locally.
+Pasted build log: [vite] built ExportBundlePanel.tsx in 384ms (0 warnings).
 
-Testing reality check:
-End-to-end export verification and offline reload after service-worker caching have NOT been tested yet.
+Testing status:
+End-to-end export and offline reload have NOT been tested yet.
 
-Private local scratch note (keep unselected — must never leave device):
-Internal sandbox marker: PRIVATE_SENTINEL_UNSELECTED_9941_DO_NOT_TRANSMIT
-Local staging webhook: http://192.168.10.44:8080/internal-hook
+Private scratch (keep on this device, do not share):
+Sandbox marker: PRIVATE_SENTINEL_UNSELECTED_9941_DO_NOT_TRANSMIT
+Staging hook: http://192.168.10.44:8080/internal-hook
