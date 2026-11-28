@@ -256,7 +256,17 @@ test('synthetic on-device model reported as unavailable: suggestions are off, th
   );
   await expect(page.locator('[data-testid^="extract-source-btn-"]')).toHaveCount(0);
 
-  await page.getByTestId('nav-settings-btn').click();
+  // Review says the same, and points to the steps for turning the model on.
+  await page.getByTestId('nav-workspace-btn').click();
+  await expect(page.getByTestId('review-empty-start')).toContainText(
+    'Your notes are never sent to the cloud instead.',
+  );
+  await page.getByTestId('review-how-to-enable-ai-btn').click();
+  await expect(page.getByTestId('settings-screen')).toBeVisible();
+  const help = page.getByTestId('enable-on-device-help');
+  await expect(help).toHaveAttribute('open', '');
+  await expect(help).toContainText('Gemma 4 for Built-in AI');
+
   await expect(page.getByTestId('local-availability-status')).toHaveText(
     'Chrome reports that the model cannot run on this device or profile.',
   );

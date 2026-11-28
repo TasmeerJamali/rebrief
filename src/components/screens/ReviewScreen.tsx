@@ -52,6 +52,7 @@ interface ReviewScreenProps {
   readonly onSetTaskCompletion: (recordId: string, status: TaskCompletionState) => Promise<void>;
   readonly onOpenComparison: (recordId: string, partnerId?: string | null) => void;
   readonly onOpenSource: (sourceId: string) => void;
+  readonly onOpenDeviceSettings: () => void;
 }
 
 export const ReviewScreen: React.FC<ReviewScreenProps> = ({
@@ -80,6 +81,7 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
   onSetTaskCompletion,
   onOpenComparison,
   onOpenSource,
+  onOpenDeviceSettings,
 }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const rowRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
@@ -276,7 +278,15 @@ export const ReviewScreen: React.FC<ReviewScreenProps> = ({
         <span>
           This browser has no on-device model, so automatic suggestions are not available here.
           Your notes are never sent to the cloud instead. You can add items by hand, review them,
-          and export a handoff.
+          and export a handoff.{' '}
+          <button
+            type="button"
+            className="btn btn--link"
+            onClick={onOpenDeviceSettings}
+            data-testid="review-how-to-enable-ai-btn"
+          >
+            How to turn on on-device AI
+          </button>
         </span>
       )}
       <div className="empty-actions">{suggestionActions}</div>

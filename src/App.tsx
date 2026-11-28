@@ -642,6 +642,10 @@ export const App: React.FC<{ readonly deps?: ControllerDependencies }> = ({ deps
                   }));
                 }}
                 onOpenSource={openSource}
+                onOpenDeviceSettings={() => {
+                  ctrl.setSettingsTab('device');
+                  goTo('settings');
+                }}
               />
             )}
           </main>

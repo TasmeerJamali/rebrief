@@ -426,7 +426,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </div>
               )}
 
-              <details className="details">
+              {/* Shown open when the model cannot be used, so the steps are not hidden. */}
+              <details
+                className="details"
+                open={availability === 'unsupported' || availability === 'unavailable' ? true : undefined}
+                data-testid="enable-on-device-help"
+              >
                 <summary>If the on-device model is not available</summary>
                 <ol style={{ margin: '8px 0 0', paddingLeft: 20 }}>
                   <li>Use Chrome on a desktop computer (Windows, macOS, Linux or ChromeOS).</li>
