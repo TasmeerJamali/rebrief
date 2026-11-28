@@ -1,7 +1,7 @@
 # Rebrief: submission notes for Firebase #BuildHybridAI 2026
 
 Text for the Devpost form, plus an honest list of what is and is not done.
-Last updated: November 28, 2026.
+Last updated: November 29, 2026.
 
 Hackathon facts below were read on the Devpost page on November 28, 2026: submissions close
 November 30, 2026 at 2:00 PM Pacific time; the video must be 3 minutes or less; the repository
@@ -29,13 +29,14 @@ Done:
 - [x] Author-supplied actual start date saved in Devpost: **November 24, 2026** (`11-24-26`)
 - [x] The author's three personal eligibility declarations were already checked in Devpost and were preserved when saving
 - [x] Real review and hybrid diagnostic screenshots embedded in the Devpost story and verified in its preview
+- [x] Final demo video recorded and published to YouTube (upload and processing completed in YouTube Studio)
+- [x] Demo video link recorded below
 
 Still pending:
 
 - [ ] One real run with the network fully off (Wi-Fi off, then "Suggest items on this device")
 - [ ] Final hosted download and copy checks completed (the observed download check was inconclusive)
-- [ ] Demo video recorded from [DEMO_SCRIPT.md](DEMO_SCRIPT.md), uploaded to YouTube
-- [ ] Video link filled in below
+- [ ] Demo video URL entered and saved in the existing Devpost draft
 - [ ] Final terms accepted at submission
 - [ ] Final submission revision and Devpost submission completed
 
@@ -44,7 +45,9 @@ story, tags (Firebase, React, Vite, TypeScript, Firebase AI Logic), live app and
 individual/Pakistan/new-project/Web-platform fields, technology explanation, judge instructions
 and Apache-2.0 license URL have been saved. The author-supplied actual start date,
 **November 24, 2026**, has now been saved. All three personal eligibility declarations were
-already checked by the author and were preserved. The required video remains pending.
+already checked by the author and were preserved. The demo video has been published;
+its URL still needs to be saved in Devpost. YouTube Studio confirmed publication and processing,
+but independent playback on the public watch page was not verified.
 The final terms checkbox and **Submit project** have not been used; this is a draft, not a
 submitted entry.
 
@@ -52,7 +55,7 @@ submitted entry.
 
 - Repository: <https://github.com/TasmeerJamali/rebrief>
 - Hosted app: <https://rebrief-c581d.web.app>
-- Video: not recorded yet
+- Video: <https://youtu.be/AgrGy8cUWfE> (2:51; 1080p)
 
 Hosted observations on November 28 began with commit
 `1ca33ee283160836bad551d43caae5396af34dab`. The final diagnostics used the same JavaScript build
@@ -178,7 +181,7 @@ here, and only this text goes there" is a boundary a person can check. Fallback 
 
 - Record a real run with the machine's network fully off.
 - Complete hosted download and copy checks; the saved handoff already survived reload.
-- Record the public demo video and complete the Devpost submission.
+- Add the published demo video to Devpost and complete the submission.
 - Import from more places: a folder of notes, a pasted chat export with speakers kept apart.
 - A diff view between two revisions of the same note.
 - Letting a handoff be re-imported to see what has changed since it was written.
