@@ -1,62 +1,139 @@
-# Rebrief — 165-Second Demo Video Script (`<= 175s` Budget)
+# Rebrief: demo video script
 
-- **Target Duration:** 2 minutes 45 seconds (`165s`, safely under the 175-second script budget and the 3-minute Devpost limit)
-- **Language:** English (with YouTube English captions enabled)
-- **Target Platform Shown:** Desktop Google Chrome (v139+ / verified on Chrome 158, Windows 11, NVIDIA GeForce RTX 5060)
-- **Honesty & Disclosure Rules:**
-  - Explicitly state that **TrailBeacon Field Log** is **synthetic sample data** (fictional project, zero personal or employer data).
-  - Never simulate or mock model execution in the recording: show real `ONLY_ON_DEVICE` (`on_device`) and real `ONLY_IN_CLOUD` (`in_cloud`) observations from Firebase AI Logic (`firebase@13.4.0`) with App Check enforced.
-  - Clearly distinguish human confirmations (`Confirm Current`, `Reaffirm & Link`) from AI candidate extraction.
+Running time: **2 minutes 50 seconds** (170 s). The hackathon limit is 3 minutes.
+Narration: about 320 words.
 
----
+Everything shown must be real. Do not use the pre-written sample review in the video, do not
+edit a result into place, and if a wait is shortened in editing, put "sped up" on screen.
 
-## Pre-Recording Checklist (2 Minutes Before Pressing Record)
+## Before recording
 
-1. Confirm `.env.local` has your authorized personal Firebase Web App configuration + App Check (`VITE_FIREBASE_RECAPTCHA_ENTERPRISE_SITE_KEY`, or registered `VITE_FIREBASE_APPCHECK_DEBUG_TOKEN` during local `npm run dev` recording).
-2. Confirm Chrome has `chrome://flags/#prompt-api-for-gemini-nano-multimodal-input` set to **Enabled** and local weights prepared in **Capability Gate & Diagnostics** (`Local AI Ready`).
-3. Start Rebrief cleanly (`npm run dev` or hosted Firebase Hosting URL) with an empty workspace view so the audience sees the full workflow from start to export.
+Setup (once):
 
----
+- [ ] Cloud path works: `FIREBASE_SETUP.md` steps 1 to 6 done, and step 7 if recording on the
+      hosted URL (preferred).
+- [ ] Chrome: `chrome://flags` > "Gemma 4 for Built-in AI" > Enabled > relaunch. In Rebrief,
+      **Settings > This device** says "Ready".
+- [ ] **Settings > Diagnostics**: "Test on-device AI" and "Test cloud AI" both succeed.
 
-## Timed Shot-by-Shot Script (`0:00` – `2:45`)
+Each take:
 
-### 1. Problem & Hybrid Premise (`0:00` – `0:22` · 22s)
-- **On Screen:** Rebrief welcome screen (`Start a Handoff Review Workspace`), showing header badges **`Local AI Ready`** and **`Online`**.
-- **Action:** Click **Capability Gate & Diagnostics** briefly (`2s`), highlight **`Detected Browser: Chrome Desktop`**, **`Local Model Availability: AVAILABLE`**, and **`App Check Provider: Configured`**.
-- **Narration:**
-  > "When you return to unfinished engineering work or switch AI coding assistants, your project history is full of old chats, reversed plans, and untested claims. Dumping raw notes into a new chat leaks private scratchpads and lets newer brainstorms silently overwrite approved decisions. **Rebrief** lets you review what changed before your next AI session—using **Firebase AI Logic** on-device and in the cloud."
+- [ ] Chrome window about 1440 x 900 at 100% zoom, bookmarks bar hidden, no other tabs,
+      notifications off.
+- [ ] Start clean: **Settings > Local data > Delete this project** until the first screen shows
+      "Pick up where you left off."
+- [ ] Run "Suggest items on this device" once on any note and delete the project again. The
+      first run after Chrome starts is slow because the model is loading.
+- [ ] Know how you will switch Wi-Fi off and on quickly.
 
-### 2. Synthetic Sample Load & Real Prepared On-Device Extraction (`0:22` – `0:52` · 30s)
-- **On Screen:** Click **Load Sample Sources Only** (or **Load Synthetic Sample (A–D)**), pointing out the blue **`SYNTHETIC SAMPLE DATA (Fictional Project)`** disclosure badge and the **`4 / 5 active · max 20,000 chars each`** budget indicator.
-- **Action:** On **Source C — Newer Brainstorm** (or **Source B**), click **`Extract Local`**. Show the chunk progress indicator and the green status banner: **`Observed ON_DEVICE (on_device): extracted proposed candidate(s)`**.
-- **Narration:**
-  > "All material shown here is clearly labeled synthetic sample data for a fictional app called TrailBeacon. Raw notes stay in local IndexedDB and are analyzed strictly with Firebase AI Logic `ONLY_ON_DEVICE`—never `PREFER_ON_DEVICE`, which could silently fall back to the cloud. Every extracted item starts as an unconfirmed proposal with its verbatim source quote verified against the stored revision."
+The model's wording differs a little from run to run. The script names items by what they are
+about, not by their exact text.
 
-### 3. Approved Decision vs. Newer Brainstorm & Explicit Task Status (`0:52` – `1:22` · 30s)
-- **On Screen:** Switch to the **Decision Ledger** (`Active` tab).
-- **Action:**
-  1. Click **`Compare Both Passages`** on Source C's proposed brainstorm (*"Possibly return to Android first next week"*).
-  2. Show the split **Conflict Evidence Comparison** in the right drawer: **Source B (`2026-11-18`, `ACCEPTED`)** prioritizing the desktop Chrome web app vs. **Source C (`2026-11-24`, `PROPOSED`)** hallway brainstorm.
-  3. Scroll briefly to Source D's task card showing **`Reported Complete (Pasted Log / Claim Only — Unverified)`** and **`Open`**.
-- **Narration:**
-  > "Notice that newest timestamp does not win. Source B's human-confirmed decision to build a desktop Chrome web app stays active, while Source C's newer Android brainstorm stays proposed—with both exact passages side by side. And in Source D, a pasted Vite build log only marks the export UI *reported* built; AI cannot mark end-to-end or offline tests user-confirmed complete."
+## Script
 
-### 4. Exact Outgoing Packet Review & Real `ONLY_IN_CLOUD` Proposal (`1:22` – `1:57` · 35s)
-- **On Screen:** Click **Prepare Handoff & Export** -> **Review Outgoing Cloud Packet**.
-- **Action:**
-  1. Scroll the **Exact Outgoing Model-Input Payload** preview. Point out that Source D's unselected private sentinel (`PRIVATE_SENTINEL_UNSELECTED_9941_DO_NOT_TRANSMIT`) is completely absent.
-  2. Click **`Approve Exact Outgoing Packet`** to bind the immutable `ApprovalPacket` SHA-256 hash.
-  3. Click **`Generate Cloud Continuation (ONLY_IN_CLOUD)`**.
-  4. Show the returned **Advisory Cloud Continuation Proposal** card with **`Observed: IN_CLOUD (gemini-4-hydrogen)`** and validated record ID citations, then click **`Create Handoff Snapshot`** (`CURRENT SNAPSHOT`).
-- **Narration:**
-  > "For cross-record synthesis, we use cloud reasoning—but only across accepted, selected excerpts. Before anything leaves the browser, Rebrief shows the exact model-input payload so we can redact titles or quotes, and binds approval to an immutable SHA-256 packet hash. Unselected private notes never enter this packet. Running Firebase AI Logic `ONLY_IN_CLOUD` with App Check enforced returns a separately labeled continuation proposal that cites only allowed record IDs and never edits our accepted ledger."
+### 1. The problem (0:00 to 0:16)
 
-### 5. Source Replacement, Stale Handoff Invalidation, Resolution & Local Export (`1:57` – `2:45` · 48s)
-- **On Screen:** Return to **Review Workspace**.
-- **Action:**
-  1. On **Source B**, click **`Replace`**, click **`Load Synthetic Sample Rev 2 (Scoped Internal Demo Target)`**, and click **`Save New Revision & Flag Dependents`**.
-  2. Show the amber **`3 items require Change Review`** banner, then click **Prepare Handoff & Export** briefly to show Snapshot #1 immediately flipped to **`NEEDS REVIEW — STALE`**.
-  3. Return to **`Review Changes (3)`**: click **`Reaffirm & Link to Rev #2`** on the two unchanged Chrome/privacy items, then click **`Revise & Relink`** on the rollout target item, update it to the single-station internal demo scope, and click **`Save & Confirm`**.
-  4. Click **Prepare Handoff & Export** -> **`Create Handoff Snapshot`** (`CURRENT SNAPSHOT`) -> **`Export .md`** and **`Export .json Manifest`**.
-- **Narration:**
-  > "Now watch what happens when requirements change. Replacing Source B with Revision 2 keeps its logical source ID, hashes the new revision, marks dependent records as *Needs Review*, and immediately invalidates our prior handoff so a stale snapshot never masquerades as current. Unchanged passages can be reaffirmed to Revision 2 in one click, while the changed rollout target is explicitly revised and confirmed by the project owner. Finally, we generate a fresh snapshot and export local Markdown and JSON manifests—ready to paste into our next coding session, even offline."
+**Screen:** the first screen, "Pick up where you left off."
+
+> My project notes disagree with each other: an approved decision, a newer hallway idea, a build
+> log. Paste them into a new AI chat and the newest note wins by accident. Rebrief makes me
+> review what changed first.
+
+### 2. Notes are read on the device (0:16 to 0:44)
+
+**Do:** Choose **Try sample project**. Point at "Sample project, fictional content". Switch
+Wi-Fi off; the sidebar shows "Offline. Your work is saved here." Go to **Review** and choose
+**Suggest items on this device**. Let it run.
+
+> These four notes are fictional. I am switching Wi-Fi off, because this part does not need it.
+> Chrome's built-in model reads the notes through Firebase AI Logic in on-device-only mode. If
+> the model is not available, nothing is sent anywhere else. And everything it finds is only a
+> suggestion.
+
+**Show:** the message "Processed on this device. ... Nothing is confirmed until you confirm it."
+
+### 3. Evidence, and a newer note that does not win (0:44 to 1:12)
+
+**Do:** Click the item about prioritizing the desktop Chrome app; the quoted sentence is
+highlighted in the note. Press **C** to confirm it, and **C** on the other items from notes B
+and D. Press **X** on the old Android-first plan from note A. Select the item that starts
+"Idea only, not decided" and choose **Compare**. Pick the approved Chrome decision as current,
+choose **Carry it forward as an open question**, then **Apply decision**.
+
+> Each suggestion shows the exact sentence it came from. I confirm what is right. This newer note
+> says "maybe go back to Android". Newer does not mean decided. I compare the two, keep the
+> approved decision, and carry the idea forward as an open question. Nothing was chosen for me.
+
+### 4. Reported is not done (1:12 to 1:24)
+
+**Do:** In **Current**, open the task about the export panel. Point at **Reported complete**
+and the three choices under "Is this task done?".
+
+> The notes say a component exists. Rebrief files that as reported complete. Only I can confirm
+> that a task is done.
+
+### 5. The cloud sees only what I approve (1:24 to 1:58)
+
+**Do:** Switch Wi-Fi on. Go to **Handoff** and choose **Save handoff**. Choose
+**Suggest next steps**. Tick three items. Scroll the box under "This content will be sent to the
+cloud model." Choose **Approve this content**, then **Send to cloud**. When it says "Processed in
+the cloud by ...", choose **See suggestions in Handoff**.
+
+> Wi-Fi back on. For next steps I want a larger model, so this part runs in the cloud, but only
+> on what I choose. Nothing is selected for me. This is the exact text that will be sent. My raw
+> notes and the private scratch are not in it. I approve it, and it goes through Firebase AI
+> Logic with App Check. The reply comes back as suggestions, kept apart from my decisions.
+
+### 6. Change review (1:58 to 2:38)
+
+**Do:** Go to **Sources**, open note B, choose **... > Replace with a new revision**, then
+**Use the sample revision 2** and **Save new revision**. Review opens with "Source changed".
+Click **Handoff** in the sidebar to show "Stale - needs review", then go back to **Review**.
+Press **C** on the items whose passage is unchanged ("Reaffirm on revision 2"). On the rollout
+item choose **Revise item**, replace the statement and the quotation with the new sentence, and
+choose **Save and confirm**. Go to **Handoff**, choose **Save a new handoff**, then
+**Copy handoff**.
+
+> Now the plan changes. I replace the decision record with a new revision. The items that relied
+> on it come back for review, and my saved handoff is marked stale, on screen and in anything I
+> export. Where the passage did not change, I reaffirm. The rollout sentence did change, so I
+> revise that item against the new text. I save a new handoff and copy it into my next session.
+
+### 7. Close (2:38 to 2:50)
+
+**Screen:** the handoff document.
+
+> Rebrief. My notes are read on my device. Only text I approve reaches the cloud. And nothing is
+> decided for me.
+
+## Timing
+
+| Part | Length | Words |
+| --- | --- | --- |
+| 1. The problem | 16 s | 38 |
+| 2. Read on the device | 28 s | 49 |
+| 3. Evidence and comparison | 28 s | 50 |
+| 4. Reported is not done | 12 s | 21 |
+| 5. Cloud with approval | 34 s | 73 |
+| 6. Change review | 40 s | 71 |
+| 7. Close | 12 s | 21 |
+| **Total** | **170 s** | **323** |
+
+## If something goes differently on camera
+
+- **The model returns different items.** Fine. Confirm the ones that are right, reject the ones
+  that are not. That is the product working.
+- **"Suggest items on this device" is missing.** Chrome's model is not available in this
+  profile. Fix that before recording (see "Before recording"); do not switch to the pre-written
+  review for the video.
+- **The cloud step fails.** The dialog says why. An App Check message means the site key or the
+  debug token is not registered for the origin you are recording on.
+- **Reading takes long.** The first run after starting Chrome loads the model. Do a warm-up run
+  before recording.
+
+## Upload
+
+- Title: "Rebrief: review what changed before your next AI session"
+- Turn on English captions and check them.
+- Description: one paragraph from `SUBMISSION.md`, the repository link, the hosted link, and the
+  line "All notes shown are fictional sample data."

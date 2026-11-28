@@ -1,0 +1,97 @@
+# Evidence
+
+What was actually observed, when, and on what. Real runs and synthetic tests are kept apart on
+purpose. Nothing here is a claim about a run that did not happen.
+
+Last updated: November 28, 2026.
+
+## 1. Real runs: on-device reading in desktop Chrome
+
+Observed on November 28, 2026 on the author's own machine and Chrome profile.
+
+| Fact | Value | How it was read |
+| --- | --- | --- |
+| Browser | Google Chrome 158.0.8127.38, Windows 11, desktop | `navigator.userAgentData` in the page |
+| Built-in model state | `LanguageModel.availability()` returned `available` | Called in the page |
+| Model files on disk | Chrome component `OptGuideOnDeviceModel/2025.8.8.1141`, about 4.3 GB | Folder in the Chrome profile |
+| `chrome://flags` | No flags enabled, so "Gemma 4 for Built-in AI" was **off** | `enabled_labs_experiments` in Chrome's `Local State` |
+| App build | Production build (`npm run build`) served by `npm run preview` on `127.0.0.1:4179` | Service worker cache name matches the build |
+
+The app was driven through its own buttons from a browser extension. Each row is one run of
+**Suggest items on this device** over the four fictional sample notes, unless it says otherwise.
+
+| Time (UTC) | Commit | Result reported by the app | Requests the browser made during the run |
+| --- | --- | --- | --- |
+| 13:31:07 | `ccb5b27` | Processed on this device. 14 suggestions, 0 rejected by validation | 0 |
+| 13:41:59 | `9740473` | Processed on this device. 12 suggestions, 2 rejected. 35.8 s | 0 |
+| 13:43:02 | `9740473` | Diagnostics test: processed on this device in 1130 ms, SDK `inferenceSource: "on_device"` | 0 to cloud model endpoints |
+| 13:48:23 | `1970b1f` | Processed on this device. 12 suggestions. 36.7 s. Private marker absent from every suggestion | 0 |
+| 13:50:48 | `e792130` | Processed on this device. 11 suggestions, 3 rejected. 21.0 s | 0 |
+| 13:52:11 | `e792130` | **App server stopped first.** Page reloaded from the service worker cache, then one note was read again on the device: completed, nothing new to add | 0 |
+| 13:53 | `e792130` | Diagnostics test with the app server still stopped: processed on this device in 1404 ms | 0 to cloud model endpoints |
+
+In every run all suggestions arrived as "Suggested": Needs review N, Current 0, History 0.
+Nothing was confirmed by the app.
+
+Earlier the same day (12:31 to 12:32 UTC, development server) four runs reported `on_device` with
+0 cloud requests and took 27.9 s (first run after loading the model), 9.8 s, 5.3 s and 9.1 s.
+
+The exact numbers are in [`real-chrome/observations-2026-11-28.json`](./real-chrome/observations-2026-11-28.json).
+Two screenshots from the real run are in [`real-chrome/`](./real-chrome/).
+
+### What these runs changed in the code
+
+The real model's mistakes on the sample notes led to five plain text rules that now run after the
+model answers (see `src/domain/evidence.ts`):
+
+- a "question" must quote a passage that asks something or marks it as open;
+- a quoted passage that ends in a question mark is filed as a question;
+- "reported complete" is kept only when the quoted words report completion;
+- a bare "it exists" or "it is finished" sentence is filed as a task that is reported complete,
+  never as a decision;
+- no suggestion is built on a passage the notes label as private.
+
+### What these runs do not show
+
+- **Which model generation ran.** The flag "Gemma 4 for Built-in AI" was off, so these runs used
+  the model Chrome already had installed. The SDK reports where a response was produced, not
+  which model produced it. Chrome shows the model at `chrome://on-device-internals`.
+- **A run with the network fully off.** In the 13:52 run only the app's own server was stopped;
+  the machine stayed online. The network-off case is covered by a browser test with a synthetic
+  model (section 2), not by a real model run.
+- **Anything about the cloud path.** No Firebase project was configured, so no request went to a
+  Google model endpoint and App Check was never exercised for real.
+- **A hosted copy.** Nothing was deployed.
+
+## 2. Synthetic tests
+
+Run with `npm test`, `npm run test:e2e` and `npm run check:bundle`. Counts are from the last full
+run on the final commit of the branch (see the pull request).
+
+| Suite | What is real | What is replaced by a stand-in |
+| --- | --- | --- |
+| Unit tests (Vitest, jsdom) | The app's own logic, storage on an in-memory IndexedDB, and the real Firebase AI Logic SDK build that ships | Chrome's `LanguageModel` and `fetch`. No model, no Google server. |
+| Browser tests 01, 02, 05, 06 | Production build in Chrome, real service worker, real downloads, real offline mode | Nothing. No model is involved. |
+| Browser test 03 | Production build, real Firebase AI Logic SDK in `ONLY_ON_DEVICE` mode, real offline mode | Chrome's `LanguageModel` is a scripted stand-in. |
+| Browser test 04 | Production build, real Firebase SDK (App Check, then AI Logic in `ONLY_IN_CLOUD` mode) | reCAPTCHA, the App Check token exchange and the Gemini endpoint are answered by the test. Every other outbound request is blocked. |
+| Bundle check | A real production build with a marker debug token in the environment | Nothing. It fails if the marker is in the output. |
+
+The synthetic tests show how the app treats what a model returns and what it would transmit.
+They are not evidence that a real model ran.
+
+A mutation check was also done on November 28, 2026: safety rules were broken on purpose, one
+at a time, to see whether a test notices. In the first pass 12 of 17 breakages were caught. Of the
+5 that were not, 4 were rules that are guarded twice (breaking both guards together is caught) and
+1 was a real gap: nothing noticed when a response with an unexpected inference source was let
+through. A test file was added for it. A second pass of 10 breakages, including those five in
+their stronger form, was caught in full.
+
+## 3. Screenshots
+
+- [`screenshots/before/`](./screenshots/before/): the first version (commit `0e44da1`) at 1440x900,
+  1024x768 and 390x844.
+- [`screenshots/after/`](./screenshots/after/): this version, 24 states each at 1440x900,
+  1366x768, 1024x768 and 390x844. Captured by `npm run screenshots` in an automated Chrome that
+  has no on-device model, so they show the manual path and the pre-written sample review. The
+  capture reported no sideways overflow in any state.
+- [`real-chrome/`](./real-chrome/): two screenshots from the real on-device run above.
