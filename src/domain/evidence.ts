@@ -207,6 +207,65 @@ export function resolveQuotationAgainstSource(
   return { quotation: cleaned, verification: direct, repaired: false };
 }
 
+/** Wording by which notes mark a passage as private. */
+const PRIVATE_MARKER_PATTERN =
+  /\b(private|confidential|do not share|don't share|not for sharing|keep on this device|off the record)\b/i;
+
+/** Wording that reports something as existing or finished. */
+const COMPLETION_REPORT_PATTERN =
+  /\b(exists?|(?:is|are|was|were|has been|have been|got)\s+(?:now\s+|already\s+)?(?:built|finished|done|complete|completed|implemented|merged|shipped|deployed|working)|compiles|compiled)\b/i;
+
+/** Wording that makes a sentence a decision, plan or rule rather than a report. */
+const DECISION_WORDING_PATTERN =
+  /\b(decid\w*|agree\w*|approv\w*|plan\w*|priorit\w*|will|shall|should|must|going to|target\w*|milestone\w*)\b/i;
+
+/**
+ * Finds the passages that the notes themselves mark as private, as character ranges in the
+ * (newline-normalized) source text:
+ *  - a heading that carries a private marker, with everything under it up to the next heading;
+ *  - a label line ending in a colon that carries a marker, with the lines under it up to the
+ *    next blank line;
+ *  - a single line that starts with "Private:" or "Confidential:".
+ * A marker word inside an ordinary sentence ("the repo stays private") marks nothing.
+ * This is a plain text rule. It does not detect sensitive content that carries no such label.
+ */
+export function findPrivateMarkedRanges(
+  sourceContent: string,
+): { start: number; end: number }[] {
+  const lines = sourceContent.replace(/\r\n/g, '\n').split('\n');
+  const ranges: { start: number; end: number }[] = [];
+  let open: { start: number; untilHeading: boolean } | null = null;
+  let offset = 0;
+  let previousEnd = 0;
+
+  for (const line of lines) {
+    const start = offset;
+    const end = offset + line.length;
+    offset = end + 1;
+    const isHeading = /^\s*#{1,6}\s/.test(line);
+    const isBlank = line.trim().length === 0;
+
+    if (open && (open.untilHeading ? isHeading : isBlank)) {
+      ranges.push({ start: open.start, end: previousEnd });
+      open = null;
+    }
+    if (!open && PRIVATE_MARKER_PATTERN.test(line)) {
+      if (isHeading) {
+        open = { start, untilHeading: true };
+      } else if (/[:：]\s*$/.test(line)) {
+        open = { start, untilHeading: false };
+      } else if (/^\s*(private|confidential)\b\s*[:-]/i.test(line)) {
+        ranges.push({ start, end });
+      }
+    }
+    previousEnd = end;
+  }
+  if (open) {
+    ranges.push({ start: open.start, end: previousEnd });
+  }
+  return ranges;
+}
+
 /**
  * Clamps a model-suggested task status so model output can never mark a task as
  * confirmed complete. Only an explicit human action can do that.
@@ -294,6 +353,7 @@ export function validateExtractedCandidates(params: {
     existingForRevision.filter((r) => r.quotation.length > 0).map((r) => r.quotation),
   );
   const seenRationales = new Set<string>();
+  const privateRanges = findPrivateMarkedRanges(params.revision.content);
   const collapse = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
   const collapsedSource = collapse(params.revision.content);
   const collapsedEchoTexts = (params.promptEchoTexts ?? []).map(collapse);
@@ -313,7 +373,8 @@ export function validateExtractedCandidates(params: {
       continue;
     }
 
-    const type = raw.type as EvidenceRecordType;
+    let type = raw.type as EvidenceRecordType;
+    let taskStatus = sanitizeAiTaskStatus(type, raw.taskStatus);
     const statement =
       typeof raw.statement === 'string' ? sanitizeUntrustedPlainText(raw.statement) : '';
     if (statement.length < 4) {
@@ -432,6 +493,39 @@ export function validateExtractedCandidates(params: {
       }
     }
 
+    // The notes can mark a passage as private themselves. No suggestion is built on such a
+    // passage; the owner can still add an item from it by hand.
+    const quoteStart = quotationVerification.startOffset;
+    const quoteEnd = quotationVerification.endOffset;
+    if (
+      quoteStart !== null &&
+      quoteEnd !== null &&
+      privateRanges.some((range) => quoteStart < range.end && quoteEnd > range.start)
+    ) {
+      rejectedCount += 1;
+      seenStatements.delete(dedupeKey);
+      diagnostics.push(
+        `Candidate #${i + 1} rejected: it quotes a passage the notes mark as private.`,
+      );
+      continue;
+    }
+
+    // A sentence that only reports something as existing or finished is a completion report.
+    // It is filed as a task that is "reported complete", never as a decision or constraint,
+    // so that confirming the item cannot read as confirming that the work is done.
+    if (
+      (type === 'decision' || type === 'constraint') &&
+      quotationVerification.status !== 'unverified' &&
+      COMPLETION_REPORT_PATTERN.test(quotation) &&
+      !DECISION_WORDING_PATTERN.test(quotation)
+    ) {
+      diagnostics.push(
+        `Candidate #${i + 1}: a completion report was filed as a task, reported complete (the model had labelled it a ${type}).`,
+      );
+      type = 'task';
+      taskStatus = 'reported_complete';
+    }
+
     // A "question" has to rest on text that asks something or marks it as undecided. When the
     // quoted passage is a plain statement, the question is the model's own and is not offered.
     if (
@@ -494,7 +588,7 @@ export function validateExtractedCandidates(params: {
       supersedesId: null,
       supersededById: null,
       conflictWithIds: [],
-      taskStatus: sanitizeAiTaskStatus(type, raw.taskStatus),
+      taskStatus,
       taskConfirmation: null,
       userConfirmation: null,
       origin: 'on_device_ai',

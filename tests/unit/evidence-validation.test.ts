@@ -169,9 +169,9 @@ describe('validating extracted candidates', () => {
     expect(result.rejectedCount).toBe(2);
   });
 
-  it('lets one passage support one suggestion, preferring the completion claim', async () => {
+  it('lets one passage support one suggestion, preferring the task reading', async () => {
     const project = await makeProject([
-      { title: 'Log', content: 'The export panel exists and renders a preview.\nUse Postgres.' },
+      { title: 'Log', content: 'Nobody has tested the offline export yet.\nUse Postgres.' },
     ]);
     const source = project.sources[0]!;
     const base = {
@@ -183,12 +183,12 @@ describe('validating extracted candidates', () => {
       ...base,
       rawJsonText: JSON.stringify({
         candidates: [
-          { type: 'decision', statement: 'The export panel exists.', quotation: 'The export panel exists' },
+          { type: 'decision', statement: 'Offline export is untested.', quotation: 'Nobody has tested the offline export' },
           {
             type: 'task',
-            statement: 'Export panel is reported as built.',
-            quotation: 'The export panel exists and renders a preview.',
-            taskStatus: 'reported_complete',
+            statement: 'Test the offline export.',
+            quotation: 'Nobody has tested the offline export yet.',
+            taskStatus: 'open',
           },
           { type: 'decision', statement: 'Use Postgres for storage.', quotation: 'Use Postgres.' },
           { type: 'constraint', statement: 'Postgres only.', quotation: 'Use Postgres.' },
@@ -196,7 +196,7 @@ describe('validating extracted candidates', () => {
       }),
     });
     expect(result.records.map((r) => `${r.type}:${r.statement}`)).toEqual([
-      'task:Export panel is reported as built.',
+      'task:Test the offline export.',
       'decision:Use Postgres for storage.',
     ]);
 
@@ -309,6 +309,99 @@ describe('validating extracted candidates', () => {
     expect(result.records[3]!.quotationVerification.status).toBe('unverified');
     expect(result.rejectedCount).toBe(2);
     expect(result.diagnostics.filter((d) => /does not ask/.test(d))).toHaveLength(2);
+  });
+
+  it('makes no suggestion from a passage the notes themselves mark as private', async () => {
+    const project = await makeProject([
+      {
+        title: 'Notes',
+        content: [
+          'We decided the repository stays private until launch.',
+          '',
+          'Private scratch (keep on this device, do not share):',
+          'Sandbox marker: SENTINEL_1234',
+          'Staging hook is on port 8080.',
+          '',
+          'Decision: ship the importer on Friday.',
+          '',
+          '## Confidential',
+          'Budget ceiling is 40k.',
+          '## Next steps',
+          'Task: write the release notes.',
+          'Private: my own doubts about the timeline.',
+        ].join('\n'),
+      },
+    ]);
+    const source = project.sources[0]!;
+    const result = validateExtractedCandidates({
+      workspaceId: project.workspace.id,
+      source,
+      revision: revisionOf(project, source),
+      rawJsonText: JSON.stringify({
+        candidates: [
+          // Inside the block that follows a "private" label line.
+          { type: 'decision', statement: 'Idea only: the sandbox marker is SENTINEL_1234.', quotation: 'Sandbox marker: SENTINEL_1234' },
+          { type: 'constraint', statement: 'The staging hook uses port 8080.', quotation: 'Staging hook is on port 8080.' },
+          // Under a "Confidential" heading, up to the next heading.
+          { type: 'constraint', statement: 'Budget ceiling is 40k.', quotation: 'Budget ceiling is 40k.' },
+          // A single line that starts with a private label.
+          { type: 'question', statement: 'Is the timeline realistic?', quotation: 'Private: my own doubts about the timeline.' },
+          // Not private: the word appears in an ordinary sentence, or the block has ended.
+          { type: 'decision', statement: 'The repository stays private until launch.', quotation: 'We decided the repository stays private until launch.' },
+          { type: 'decision', statement: 'Ship the importer on Friday.', quotation: 'Decision: ship the importer on Friday.' },
+          { type: 'task', statement: 'Write the release notes.', quotation: 'Task: write the release notes.' },
+        ],
+      }),
+    });
+
+    expect(result.records.map((r) => r.statement)).toEqual([
+      'The repository stays private until launch.',
+      'Ship the importer on Friday.',
+      'Write the release notes.',
+    ]);
+    expect(result.rejectedCount).toBe(4);
+    expect(result.diagnostics.filter((d) => /mark as private/.test(d))).toHaveLength(4);
+    // The private text appears nowhere in what was kept.
+    expect(JSON.stringify(result.records)).not.toContain('SENTINEL_1234');
+  });
+
+  it('files a bare completion report as a task that is only reported complete, never as a decision', async () => {
+    const project = await makeProject([
+      {
+        title: 'Progress',
+        content: [
+          'The ExportPanel component exists and renders a preview locally.',
+          'The parser rewrite has been merged.',
+          'We decided the importer is done once all tests pass.',
+          'The login flow is finished and was approved by the owner.',
+        ].join('\n'),
+      },
+    ]);
+    const source = project.sources[0]!;
+    const result = validateExtractedCandidates({
+      workspaceId: project.workspace.id,
+      source,
+      revision: revisionOf(project, source),
+      rawJsonText: JSON.stringify({
+        candidates: [
+          { type: 'decision', statement: 'The ExportPanel component exists.', quotation: 'The ExportPanel component exists and renders a preview locally.' },
+          { type: 'constraint', statement: 'The parser rewrite was merged.', quotation: 'The parser rewrite has been merged.' },
+          // These carry decision wording, so they stay as the model labelled them.
+          { type: 'decision', statement: 'The importer is done once all tests pass.', quotation: 'We decided the importer is done once all tests pass.' },
+          { type: 'decision', statement: 'The login flow is finished and approved.', quotation: 'The login flow is finished and was approved by the owner.' },
+        ],
+      }),
+    });
+
+    expect(result.records.map((r) => [r.type, r.taskStatus])).toEqual([
+      ['task', 'reported_complete'],
+      ['task', 'reported_complete'],
+      ['decision', null],
+      ['decision', null],
+    ]);
+    // Reported, not confirmed: nobody is recorded as having confirmed completion.
+    expect(result.records.every((r) => r.taskConfirmation === null && r.lifecycleState === 'proposed')).toBe(true);
+    expect(result.diagnostics.filter((d) => /completion report/.test(d))).toHaveLength(2);
   });
 
   it('caps the number of candidates used from one response', async () => {

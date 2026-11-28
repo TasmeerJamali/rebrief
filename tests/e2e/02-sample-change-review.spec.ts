@@ -88,9 +88,14 @@ test('sample project, no model: a newer brainstorm does not override an approved
   );
   await waitUntilSaved(page);
 
-  // Replace source B with its second revision.
+  // Source D carries a passage labelled private, and the reader says what that means.
   await page.getByTestId('nav-sources-btn').click();
+  await page.locator('[data-testid^="source-row-"]').nth(3).click();
+  await expect(page.getByTestId('private-passage-note')).toBeVisible();
+
+  // Replace source B with its second revision.
   await page.locator('[data-testid^="source-row-"]').nth(1).click();
+  await expect(page.getByTestId('private-passage-note')).toHaveCount(0);
   await page.getByTestId('source-more-actions-btn').click();
   await page.locator('[data-testid^="replace-source-btn-"]').click();
   await expect(page.getByTestId('import-notes-dialog')).toContainText(

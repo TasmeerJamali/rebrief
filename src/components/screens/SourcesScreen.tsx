@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { MoreHorizontal, Plus } from 'lucide-react';
+import { findPrivateMarkedRanges } from '../../domain/evidence';
 import { INPUT_BUDGET } from '../../domain/limits';
 import type { BrowserLocalAiEnvironmentReport } from '../../ai/firebaseRuntime';
 import type { EvidenceRecord, Source, SourceRevision } from '../../domain/types';
@@ -126,6 +127,11 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
       null
     );
   }, [revisionHistory, revisionsById, selectedSource, viewedRevisionId]);
+
+  const hasPrivateMarkedPassage = useMemo(
+    () => (displayedRevision ? findPrivateMarkedRanges(displayedRevision.content).length > 0 : false),
+    [displayedRevision],
+  );
 
   if (!hasWorkspace || sources.length === 0) {
     return <FirstUse onOpenAddNotes={onOpenAddNotes} onTrySampleProject={onTrySampleProject} />;
@@ -370,6 +376,13 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
                   </button>
                 </div>
               )}
+
+            {isActive && hasPrivateMarkedPassage && (
+              <div className="reader-note" data-testid="private-passage-note">
+                Part of these notes is labelled private. Rebrief does not turn that part into
+                suggestions. You can still add an item from it by hand.
+              </div>
+            )}
 
             <div
               className="reader-body"
