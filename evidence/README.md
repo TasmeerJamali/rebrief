@@ -36,6 +36,10 @@ Nothing was confirmed by the app.
 Earlier the same day (12:31 to 12:32 UTC, development server) four runs reported `on_device` with
 0 cloud requests and took 27.9 s (first run after loading the model), 9.8 s, 5.3 s and 9.1 s.
 
+The last real run was on commit `e792130`. The commits after it changed how the cloud
+configuration is read, a build guard, one diagnostics log line and the documents. They did not
+touch the on-device path. No real run was made on those later commits.
+
 The exact numbers are in [`real-chrome/observations-2026-11-28.json`](./real-chrome/observations-2026-11-28.json).
 Two screenshots from the real run are in [`real-chrome/`](./real-chrome/).
 

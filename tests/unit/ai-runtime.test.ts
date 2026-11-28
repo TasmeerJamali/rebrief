@@ -102,7 +102,8 @@ const CLOUD_CONFIG = {
   useLimitedUseAppCheckTokens: false,
   cloudModelName: 'gemini-4-hydrogen',
   // Debug provider keeps App Check inside the stubbed network. Development and tests only.
-  devDebugToken: '11111111-2222-4333-8444-555555555555',
+  // Not a real token: it is never registered anywhere and the network is stubbed.
+  devDebugToken: 'not-a-real-debug-token-unit-tests-only',
 };
 
 function cloudNetwork(modelReply: (call: FetchCall) => Response) {
