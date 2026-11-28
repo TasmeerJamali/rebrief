@@ -28,11 +28,11 @@ and Firebase Hosting.
 
 | Part | State | Evidence |
 | --- | --- | --- |
-| Reading notes on the device through Firebase AI Logic (`ONLY_ON_DEVICE`) | Built. Run for real in desktop Chrome 158 on the author's machine. | [evidence/README.md](evidence/README.md), section 1 |
+| Reading notes on the device through Firebase AI Logic (`ONLY_ON_DEVICE`) | Run for real in desktop Chrome on the author's machine, including the hosted release. | [evidence/README.md](evidence/README.md), sections 1 and 4 |
 | Review, comparison, change review, handoff, Markdown and JSON export, offline reload | Built. Covered by unit tests and browser tests on the production build. | `npm test`, `npm run test:e2e` |
-| Cloud suggestions through Firebase AI Logic (`ONLY_IN_CLOUD`) with App Check | Built. Tested only against synthetic endpoints. **Not yet run against a real Firebase project.** | [evidence/README.md](evidence/README.md), section 2 |
-| Hosted copy on Firebase Hosting | **Not deployed yet.** Needs the author's Firebase project. | [FIREBASE_SETUP.md](FIREBASE_SETUP.md) |
-| Chrome flag "Gemma 4 for Built-in AI" | **Off on the test machine.** The real runs used the model Chrome already had installed. | [evidence/README.md](evidence/README.md), "What these runs do not show" |
+| Cloud suggestions through Firebase AI Logic (`ONLY_IN_CLOUD`) with App Check | Real hosted attestation, cloud diagnostics and an approved two-item continuation completed on November 28. | [evidence/README.md](evidence/README.md), section 4 |
+| Hosted copy on Firebase Hosting | Deployed at [rebrief-c581d.web.app](https://rebrief-c581d.web.app), with the JavaScript build from `1ca33ee` and enforced Content-Security-Policy from `d2e4abb`. Real local and cloud diagnostics passed after enforcement. | [evidence/README.md](evidence/README.md), section 4 |
+| Chrome flag "Gemma 4 for Built-in AI" | Off in the earlier local series; not rechecked during the hosted session. Exact model generation remains unverified. | [evidence/README.md](evidence/README.md), sections 1 and 4 |
 
 ## The journey
 
@@ -154,8 +154,11 @@ Then choose **Try sample project**. It loads four fictional notes.
   **Add an item by hand**. Review, comparison, change review, handoff and export all work
   without any model.
 
-Cloud suggestions need a Firebase project. Without one the approval dialog still shows the exact
-text and lets you approve it, but sending is disabled and says why.
+The [hosted app](https://rebrief-c581d.web.app) supplies its Firebase configuration; judges do not
+need to enter keys. Its cloud feature uses the unpaid setup described below and is subject to the
+provider's data-use and regional requirements in [FIREBASE_SETUP.md](FIREBASE_SETUP.md). A local
+copy needs your own Firebase project for cloud suggestions. Without configuration, the approval
+dialog still shows the exact text, but sending is disabled and says why.
 
 ### Turning on Chrome's built-in model
 
@@ -241,10 +244,13 @@ not evidence that a real model ran. Real runs are listed in [evidence/README.md]
 - The name on confirmations is a label you type. It does not prove identity.
 - A handoff you already copied or downloaded does not update itself. The file says when it was
   saved and whether it was current at that moment.
-- `firebase.json` sets basic security headers but no Content-Security-Policy yet. One will be
-  added once it has been checked against the real reCAPTCHA Enterprise flow.
-- As of November 28, 2026 the cloud path and App Check have only been tested against synthetic
-  endpoints, the app is not deployed, and the real runs did not use the Gemma 4 flag.
+- The November 28 hosted run saved a handoff that survived reload. Its Markdown download check
+  was inconclusive because the browser tool's download event timed out; copy completion was not
+  independently verified. Automated browser tests cover exports separately.
+- The hosted cloud path and App Check have run for real. Exact on-device model generation, a real
+  run with the machine's network fully off, and the public demo video remain pending. No network
+  capture was retained for the hosted runs; the zero cloud-model request counts are app
+  instrumentation. See [evidence/README.md](evidence/README.md).
 
 ## License
 
