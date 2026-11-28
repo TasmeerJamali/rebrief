@@ -26,6 +26,9 @@ Done:
 - [x] Official rules/FAQ rechecked November 28: AI coding assistants are allowed; no separate mandatory AI-tool disclosure note was found
 - [x] Release pull request #2 merged into `main` at `604b837`; runtime files match the deployed release
 - [x] Author reported enabling the required Chrome flag and relaunching; fresh model preparation, a real `on_device` diagnostic and a four-note extraction completed afterward (the SDK does not identify model generation)
+- [x] Author-supplied actual start date saved in Devpost: **November 24, 2026** (`11-24-26`)
+- [x] The author's three personal eligibility declarations were already checked in Devpost and were preserved when saving
+- [x] Real review and hybrid diagnostic screenshots embedded in the Devpost story and verified in its preview
 
 Still pending:
 
@@ -33,17 +36,17 @@ Still pending:
 - [ ] Final hosted download and copy checks completed (the observed download check was inconclusive)
 - [ ] Demo video recorded from [DEMO_SCRIPT.md](DEMO_SCRIPT.md), uploaded to YouTube
 - [ ] Video link filled in below
-- [ ] Actual project start date supplied by the author
-- [ ] Author confirms the three personal eligibility declarations: age, eligible residence and no sponsor affiliation
+- [ ] Final terms accepted at submission
 - [ ] Final submission revision and Devpost submission completed
 
-Devpost draft `1317393-rebrief` currently reports **2/5 complete**. Its name and pitch, project
+Devpost draft `1317393-rebrief` currently reports **3/5 complete**. Its name and pitch, project
 story, tags (Firebase, React, Vite, TypeScript, Firebase AI Logic), live app and repository links,
 individual/Pakistan/new-project/Web-platform fields, technology explanation, judge instructions
-and Apache-2.0 license URL have been saved. The required video, actual project start date and three
-personal eligibility declarations are still missing. The start date cannot be inferred reliably
-from the first commit. The final terms checkbox and **Submit project** have not been used; this
-is a draft, not a submitted entry.
+and Apache-2.0 license URL have been saved. The author-supplied actual start date,
+**November 24, 2026**, has now been saved. All three personal eligibility declarations were
+already checked by the author and were preserved. The required video remains pending.
+The final terms checkbox and **Submit project** have not been used; this is a draft, not a
+submitted entry.
 
 ## Links
 

@@ -36,7 +36,7 @@ and Firebase Hosting.
 
 Release pull request [#2](https://github.com/TasmeerJamali/rebrief/pull/2) is merged into `main`
 at `604b8373d3907d8127180100f4e7b2d8549cc15a`. Its runtime files match the deployed `d2e4abb`
-release. The Devpost entry is still a draft; the video and personal declarations remain pending.
+release. The Devpost entry is still a draft; the video and final submission remain pending.
 
 ## The journey
 
