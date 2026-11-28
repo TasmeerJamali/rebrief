@@ -130,10 +130,10 @@ describe('validating extracted candidates', () => {
       { type: 'decision', statement: 'No', quotation: 'The cache is optional.' },
       { type: 'decision', statement: 'Has no quotation at all.', quotation: '' },
       { type: 'decision', statement: 'x'.repeat(401), quotation: 'The cache is optional.' },
-      { type: 'question', statement: 'A real question about storage?', quotation: 'We will use Postgres for storage.' },
+      { type: 'constraint', statement: 'Storage is Postgres.', quotation: 'We will use Postgres for storage.' },
     ]);
 
-    expect(result.records.map((r) => r.statement)).toEqual(['A real question about storage?']);
+    expect(result.records.map((r) => r.statement)).toEqual(['Storage is Postgres.']);
     expect(result.rejectedCount).toBe(6);
   });
 
@@ -262,6 +262,53 @@ describe('validating extracted candidates', () => {
       }),
     });
     expect(invented.records[0]!.rationale).toBeNull();
+  });
+
+  it('drops a "question" the notes never ask, and keeps real open questions', async () => {
+    const project = await makeProject([
+      {
+        title: 'Notes',
+        content: [
+          'Goal: help trail crews record hazard repairs.',
+          'Staging hook: internal-hook on port 8080.',
+          'Should the manifest include full passages or only hashes?',
+          'Open question: who owns the nightly backups.',
+          'It is still unclear which region we launch in first.',
+        ].join('\n'),
+      },
+    ]);
+    const source = project.sources[0]!;
+    const result = validateExtractedCandidates({
+      workspaceId: project.workspace.id,
+      source,
+      revision: revisionOf(project, source),
+      rawJsonText: JSON.stringify({
+        candidates: [
+          // Invented: the quoted lines state something, they do not ask anything.
+          { type: 'question', statement: 'What is the plan to help trail crews?', quotation: 'Goal: help trail crews record hazard repairs.' },
+          { type: 'question', statement: 'What is the purpose of the staging hook?', quotation: 'Staging hook: internal-hook on port 8080.' },
+          // Real: a question mark, an explicit "open question", an explicit "unclear".
+          { type: 'question', statement: 'Full passages or only hashes in the manifest?', quotation: 'Should the manifest include full passages or only hashes?' },
+          { type: 'question', statement: 'Who owns the nightly backups?', quotation: 'Open question: who owns the nightly backups.' },
+          { type: 'question', statement: 'Which region launches first?', quotation: 'It is still unclear which region we launch in first.' },
+          // Not found in the source at all: kept, visibly unverified, for the reviewer to judge.
+          { type: 'question', statement: 'Who approves the budget?', quotation: 'Nobody knows who approves the budget.' },
+          // The same sentence is fine as another type.
+          { type: 'decision', statement: 'Help trail crews record hazard repairs.', quotation: 'Goal: help trail crews record hazard repairs.' },
+        ],
+      }),
+    });
+
+    expect(result.records.map((r) => r.statement)).toEqual([
+      'Full passages or only hashes in the manifest?',
+      'Who owns the nightly backups?',
+      'Which region launches first?',
+      'Who approves the budget?',
+      'Help trail crews record hazard repairs.',
+    ]);
+    expect(result.records[3]!.quotationVerification.status).toBe('unverified');
+    expect(result.rejectedCount).toBe(2);
+    expect(result.diagnostics.filter((d) => /does not ask/.test(d))).toHaveLength(2);
   });
 
   it('caps the number of candidates used from one response', async () => {

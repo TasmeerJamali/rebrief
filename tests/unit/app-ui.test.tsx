@@ -69,6 +69,8 @@ describe('first use and adding notes', () => {
     await user.click(screen.getByTestId('submit-source-btn'));
 
     const reader = await screen.findByTestId('drawer-source-content');
+    // The note is saved a moment before the dialog closes; wait for the page to be usable again.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(reader.textContent).toBe(hostileBody);
     expect(reader.querySelector('script, img')).toBeNull();
     expect(screen.getByRole('heading', { level: 2, name: hostileTitle })).toBeInTheDocument();
@@ -348,7 +350,10 @@ describe('handoff', () => {
     expect(prompt.textContent).not.toContain('Maybe go back to Android first');
 
     await user.click(within(dialog).getByTestId('approve-packet-btn'));
-    expect(await within(dialog).findByTestId('packet-approval-status')).toHaveTextContent('Content approved.');
+    // Approval hashes the content first, so the status changes a moment after the click.
+    await waitFor(() =>
+      expect(within(dialog).getByTestId('packet-approval-status')).toHaveTextContent('Content approved.'),
+    );
     // This build has no cloud configuration, so sending stays disabled and says why.
     expect(within(dialog).getByTestId('send-approved-cloud-btn')).toBeDisabled();
     expect(within(dialog).getByTestId('cloud-not-configured-callout')).toBeInTheDocument();

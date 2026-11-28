@@ -46,6 +46,13 @@ const MAX_CANDIDATE_STATEMENT_CHARS = 400;
 const MAX_CANDIDATE_QUOTATION_CHARS = 1200;
 const MAX_CANDIDATE_RATIONALE_CHARS = 600;
 
+/**
+ * Wording that makes a passage a question or an open point: a question mark, or an explicit
+ * marker of uncertainty. Used to tell a question the notes raise from one the model made up.
+ */
+const QUESTION_EVIDENCE_PATTERN =
+  /\?|\b(open question|open issue|unresolved|undecided|unclear|unknown|unsure|not sure|tbd|to be decided|to be determined|to be confirmed|do not know|don't know|need to (decide|find out|confirm|check)|whether)\b/i;
+
 function sanitizeUntrustedPlainText(input: string): string {
   // Strip C0 control characters except newline and tab. The text is only ever rendered as inert
   // React text nodes, so no HTML escaping happens here on purpose.
@@ -423,6 +430,21 @@ export function validateExtractedCandidates(params: {
           `Candidate #${i + 1} quotation status: ${quotationVerification.status}.`,
         );
       }
+    }
+
+    // A "question" has to rest on text that asks something or marks it as undecided. When the
+    // quoted passage is a plain statement, the question is the model's own and is not offered.
+    if (
+      type === 'question' &&
+      quotationVerification.status !== 'unverified' &&
+      !QUESTION_EVIDENCE_PATTERN.test(quotation)
+    ) {
+      rejectedCount += 1;
+      seenStatements.delete(dedupeKey);
+      diagnostics.push(
+        `Candidate #${i + 1} rejected: typed as a question, but the quoted passage does not ask or leave anything open.`,
+      );
+      continue;
     }
 
     // One passage supports one suggestion. If two candidates quote the same or overlapping
