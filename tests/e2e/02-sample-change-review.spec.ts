@@ -175,6 +175,17 @@ test('sample project, no model: a newer brainstorm does not override an approved
   await expect(page.getByTestId('handoff-decisions')).not.toContainText('four districts');
   await waitUntilSaved(page);
 
+  // Looking at the older handoff: it is stale, and the top bar says so too. The words "Current"
+  // belong only to the handoff that is current.
+  await expect(page.getByTestId('view-summary')).toHaveText('Current');
+  await page.getByTestId('snapshot-history-select').selectOption({ index: 1 });
+  await expect(status).toHaveAttribute('data-freshness', 'needs_review');
+  await expect(page.getByTestId('view-summary')).toHaveText('Stale - needs review');
+  await expect(page.getByTestId('handoff-decisions')).toContainText('four districts');
+  await page.getByTestId('snapshot-history-select').selectOption({ index: 0 });
+  await expect(status).toHaveAttribute('data-freshness', 'current');
+  await expect(page.getByTestId('view-summary')).toHaveText('Current');
+
   // Delete source D. Its two tasks lose their evidence and cannot be confirmed as they are.
   await page.getByTestId('nav-sources-btn').click();
   await page.locator('[data-testid^="source-row-"]').nth(3).click();

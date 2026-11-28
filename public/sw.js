@@ -71,6 +71,16 @@ async function matchShell(requestOrUrl) {
   return cache.match(requestOrUrl, MATCH_OPTIONS);
 }
 
+function isAppPage(request, response) {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('text/html')) {
+    return false;
+  }
+  const path = new URL(request.url).pathname;
+  // "/", "/index.html", or an in-app route without a file extension.
+  return path === '/' || path.endsWith('/index.html') || !/\.[a-z0-9]{2,6}$/i.test(path);
+}
+
 async function networkFirstNavigation(request) {
   const cachedShell = () => matchShell('/index.html');
   try {
@@ -80,7 +90,10 @@ async function networkFirstNavigation(request) {
         setTimeout(() => reject(new Error('navigation-timeout')), NAVIGATION_NETWORK_TIMEOUT_MS),
       ),
     ]);
-    if (response && response.ok && response.type === 'basic') {
+    // Only the app page itself refreshes the saved shell. A navigation straight to one of the
+    // app's files (its icon, its manifest) returns that file, and storing it as the shell would
+    // make the next offline visit open the file instead of the app.
+    if (response && response.ok && response.type === 'basic' && isAppPage(request, response)) {
       const copy = response.clone();
       caches.open(resolveCacheName()).then((cache) => cache.put('/index.html', copy));
     }

@@ -119,6 +119,23 @@ export const App: React.FC<{ readonly deps?: ControllerDependencies }> = ({ deps
       : 'stale';
   }, [bundle]);
 
+  // The top bar describes the handoff that is on screen. With an older handoff selected, it
+  // must not show the status of the latest one.
+  const shownSnapshotState: 'none' | 'current' | 'stale' = useMemo(() => {
+    if (!bundle || bundle.snapshots.length === 0) return 'none';
+    const selectedId = currentProjectUi?.selectedSnapshotId;
+    const shown = bundle.snapshots.find((s) => s.id === selectedId) ?? bundle.snapshots[0]!;
+    return evaluateSnapshotFreshness({
+      snapshot: shown,
+      workspace: bundle.workspace,
+      sources: bundle.sources,
+      revisions: bundle.revisions,
+      records: bundle.records,
+    }).freshness === 'current'
+      ? 'current'
+      : 'stale';
+  }, [bundle, currentProjectUi?.selectedSnapshotId]);
+
   const outgoingCloudDraft = useMemo(
     () => (bundle && currentProjectUi ? ctrl.buildCloudDraft(bundle, currentProjectUi.cloudDraft) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -164,9 +181,9 @@ export const App: React.FC<{ readonly deps?: ControllerDependencies }> = ({ deps
       viewSummary = `${activeSources.length} of ${INPUT_BUDGET.MAX_ACTIVE_SOURCES} sources`;
     } else if (screen === 'handoff') {
       viewSummary =
-        latestSnapshotState === 'none'
+        shownSnapshotState === 'none'
           ? 'Draft, not saved yet'
-          : latestSnapshotState === 'current'
+          : shownSnapshotState === 'current'
             ? 'Current'
             : 'Stale - needs review';
     }

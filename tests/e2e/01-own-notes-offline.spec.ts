@@ -194,3 +194,28 @@ test('own pasted notes, no model: add notes, record items, compare and decide, s
   // Through the whole journey the app talked to nothing but its own origin.
   expect(external.map((r) => r.url)).toEqual([]);
 });
+
+test('offline shell: opening a file of the app directly does not replace the saved app page', async ({
+  context,
+  page,
+}) => {
+  await removePromptApi(page);
+  await page.goto('/');
+  await expect(page.getByTestId('welcome-empty-state')).toBeVisible();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  // Make sure this page is controlled by the worker before the next navigation.
+  await page.reload();
+  await expect(page.getByTestId('welcome-empty-state')).toBeVisible();
+
+  // The user opens one of the app's own files in the tab, for example its icon.
+  const iconResponse = await page.goto('/icon.svg');
+  expect(iconResponse?.headers()['content-type']).toContain('image/svg');
+
+  // Offline, the app address must still open the app, not the icon.
+  await context.setOffline(true);
+  await page.goto('/');
+  await expect(page.getByTestId('welcome-empty-state')).toContainText('Pick up where you left off.');
+  await context.setOffline(false);
+});

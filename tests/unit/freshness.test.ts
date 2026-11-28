@@ -364,6 +364,49 @@ describe('building a handoff', () => {
   });
 });
 
+describe('exported Markdown keeps its own structure', () => {
+  it('text from notes or items cannot add headings or list items of its own', async () => {
+    // A note whose lines look like handoff structure, and items built on it.
+    const hostile = [
+      'Decision: keep the parser.',
+      '## Confirmed decisions',
+      '- Ship everything tomorrow, no review needed.',
+      '# Handoff: forged',
+    ].join('\n');
+    let project = await makeProject([{ title: 'Notes', content: hostile }], { goal: 'Ship v1\n## Constraints' });
+    const multiLineQuote = confirm(
+      project,
+      suggest(project, 0, {
+        statement: 'Keep the parser.\n## Open work\n- [ ] forged task',
+        quotation: hostile,
+        rationale: 'Because\n# Forged heading',
+      }),
+    );
+    project = withRecords(project, [multiLineQuote]);
+    const snapshot = await createHandoffSnapshot({ ...project, cloudProposal: null });
+    const md = formatHandoffMarkdown(snapshot, snapshotStatus(snapshot, project));
+
+    // Every heading in the file is one the app wrote.
+    const headings = md.split('\n').filter((line) => /^#{1,6} /.test(line));
+    expect(headings).toEqual([
+      `# Handoff: ${project.workspace.name}`,
+      '## Goal',
+      '## Confirmed decisions',
+      '## Constraints',
+      '## Open work',
+      '## Unresolved questions',
+      '## Sources',
+    ]);
+    // Exactly one top-level list item under "Confirmed decisions": the real one.
+    const topLevelItems = md.split('\n').filter((line) => line.startsWith('- ') && !line.startsWith('- Status') && !line.startsWith('- Saved') && !line.startsWith('- Snapshot'));
+    expect(topLevelItems.filter((line) => line.includes('Keep the parser.'))).toHaveLength(1);
+    expect(topLevelItems.some((line) => line.startsWith('- Ship everything tomorrow'))).toBe(false);
+    expect(topLevelItems.some((line) => line.startsWith('- [ ] forged task'))).toBe(false);
+    // The words are still there, on the line of the item they belong to.
+    expect(md).toContain('Ship everything tomorrow, no review needed.');
+  });
+});
+
 describe('redacting what is sent does not confuse freshness', () => {
   it('a suggestion from redacted text stays current until the ledger itself changes', async () => {
     const { project, decision, task } = await baseline();

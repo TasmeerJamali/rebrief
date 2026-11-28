@@ -104,6 +104,9 @@ export const EvidenceInspector: React.FC<EvidenceInspectorProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      // One press, one action. A held key repeats, and after each action the selection moves
+      // to the next item, so without this a held "C" would confirm items nobody looked at.
+      if (e.repeat) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
       if (!target || !target.closest('.review')) return;
       if (target.closest('input, textarea, select, [role="menu"]')) return;

@@ -266,23 +266,34 @@ function effectiveStatus(
   return { freshness: snapshot.freshness, reasons };
 }
 
+/**
+ * Puts text that came from notes, items, the goal or a model on a single line.
+ *
+ * The exported Markdown is meant to be pasted into another assistant, so its structure has to be
+ * the app's own. A line break inside a statement or a quotation would let the following text
+ * start a line, where "## Confirmed decisions" or "- do this" would read as part of the handoff.
+ */
+function oneLine(text: string | null | undefined): string {
+  return (text ?? '').replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim();
+}
+
 function formatEntry(entry: HandoffRecordEntry): string {
   const lines: string[] = [];
   const taskTag = entry.type === 'task' ? ` [${describeTaskState(entry)}]` : '';
-  lines.push(`- ${entry.statement}${taskTag}`);
+  lines.push(`- ${oneLine(entry.statement)}${taskTag}`);
   if (entry.rationale) {
-    lines.push(`  - Why: ${entry.rationale}`);
+    lines.push(`  - Why: ${oneLine(entry.rationale)}`);
   }
-  const where = `${entry.sourceTitle}, revision ${entry.sourceRevisionNumber}`;
+  const where = `${oneLine(entry.sourceTitle)}, revision ${entry.sourceRevisionNumber}`;
   if (entry.quotation) {
     lines.push(
-      `  - Evidence (${where}; ${describeQuoteStatus(entry.quotationStatus)}): "${entry.quotation}"`,
+      `  - Evidence (${where}; ${describeQuoteStatus(entry.quotationStatus)}): "${oneLine(entry.quotation)}"`,
     );
   } else {
     lines.push(`  - Evidence (${where}): no quotation recorded`);
   }
   if (entry.confirmedBy && entry.confirmedAt) {
-    lines.push(`  - Confirmed by ${entry.confirmedBy} on ${entry.confirmedAt.slice(0, 10)}`);
+    lines.push(`  - Confirmed by ${oneLine(entry.confirmedBy)} on ${entry.confirmedAt.slice(0, 10)}`);
   }
   lines.push(`  - Ref: \`${entry.recordId}\``);
   return lines.join('\n');
@@ -305,7 +316,7 @@ export function formatHandoffMarkdown(
   const isCurrent = status.freshness === 'current';
 
   const out: string[] = [
-    `# Handoff: ${snapshot.workspaceName}`,
+    `# Handoff: ${oneLine(snapshot.workspaceName)}`,
     '',
     `- Status: **${isCurrent ? STATUS_LABEL_CURRENT : STATUS_LABEL_STALE}**`,
     `- Saved: ${snapshot.createdAt}`,
@@ -321,11 +332,15 @@ export function formatHandoffMarkdown(
       '> **This handoff is out of date.** The project changed after it was saved. Review the changes in Rebrief and save a new handoff before relying on it.',
     );
     if (status.reasons.length > 0) {
-      out.push('', '### What changed since this handoff', ...status.reasons.map((r) => `- ${r}`));
+      out.push(
+        '',
+        '### What changed since this handoff',
+        ...status.reasons.map((r) => `- ${oneLine(r)}`),
+      );
     }
   }
 
-  out.push('', '## Goal', snapshot.goal || '_No goal recorded._');
+  out.push('', '## Goal', oneLine(snapshot.goal) || '_No goal recorded._');
   out.push(...section('Confirmed decisions', snapshot.activeDecisions, '_None confirmed._'));
   out.push(...section('Constraints', snapshot.activeConstraints, '_None confirmed._'));
   out.push(
@@ -355,7 +370,7 @@ export function formatHandoffMarkdown(
       snapshot.supersededRecords
         .map(
           (r) =>
-            `- ~~${r.statement}~~ (${r.sourceTitle}, revision ${r.sourceRevisionNumber}; ref \`${r.recordId}\`)`,
+            `- ~~${oneLine(r.statement)}~~ (${oneLine(r.sourceTitle)}, revision ${r.sourceRevisionNumber}; ref \`${r.recordId}\`)`,
         )
         .join('\n'),
     );
@@ -368,14 +383,14 @@ export function formatHandoffMarkdown(
       '## Suggested next steps (model suggestions, not confirmed decisions)',
       `_Generated in the cloud by ${p.modelName} from content the project owner approved for sending. Nothing in this section has been confirmed._`,
       '',
-      p.summary,
+      oneLine(p.summary),
     );
     if (p.recommendedNextActions.length > 0) {
       out.push(
         '',
         ...p.recommendedNextActions.map(
           (a) =>
-            `- **${a.title}**: ${a.detail} (refs: ${a.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})`,
+            `- **${oneLine(a.title)}**: ${oneLine(a.detail)} (refs: ${a.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})`,
         ),
       );
     }
@@ -385,7 +400,7 @@ export function formatHandoffMarkdown(
         '### Suggested risks and questions',
         ...p.openRisksAndQuestions.map(
           (q) =>
-            `- **${q.title}**: ${q.detail} (refs: ${q.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})`,
+            `- **${oneLine(q.title)}**: ${oneLine(q.detail)} (refs: ${q.referencedRecordIds.map((id) => `\`${id}\``).join(', ')})`,
         ),
       );
     }
@@ -398,7 +413,7 @@ export function formatHandoffMarkdown(
       ? snapshot.sourceManifest
           .map(
             (m) =>
-              `- ${m.title} - revision ${m.revisionNumber}, dated ${m.recordedDate ?? 'unknown'}, ${m.charCount.toLocaleString('en-US')} characters, sha256 \`${m.contentHash}\``,
+              `- ${oneLine(m.title)} - revision ${m.revisionNumber}, dated ${oneLine(m.recordedDate) || 'unknown'}, ${m.charCount.toLocaleString('en-US')} characters, sha256 \`${m.contentHash}\``,
           )
           .join('\n')
       : '_No active sources._',

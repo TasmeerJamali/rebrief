@@ -198,9 +198,18 @@ test('keyboard only: move through the queue, confirm, leave unresolved and rejec
   await expect(page.getByTestId('needs-review-suggested-group')).toContainText('Suggested (3)');
 
   // Focus the first row and work down the list with the keyboard alone.
+  // The key is held down for a moment: a held key repeats, and it must still act only once.
   await reviewRow(page, 'Release on Friday.').focus();
-  await page.keyboard.press('c');
+  await page.keyboard.down('c');
+  await page.waitForTimeout(300);
+  await page.keyboard.down('c');
+  await page.waitForTimeout(300);
+  await page.keyboard.down('c');
+  await page.keyboard.up('c');
   await expect(page.getByTestId('needs-review-suggested-group')).toContainText('Suggested (2)');
+  await page.getByTestId('review-tab-current').click();
+  await expect(page.locator('[data-testid^="review-row-"]')).toHaveCount(1);
+  await page.getByTestId('review-tab-needs-review').click();
 
   await reviewRow(page, 'Idea only: move the release to Monday.').focus();
   await page.keyboard.press('u');
