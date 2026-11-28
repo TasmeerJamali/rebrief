@@ -215,6 +215,10 @@ const PRIVATE_MARKER_PATTERN =
 const COMPLETION_REPORT_PATTERN =
   /\b(exists?|(?:is|are|was|were|has been|have been|got)\s+(?:now\s+|already\s+)?(?:built|finished|done|complete|completed|implemented|merged|shipped|deployed|working)|compiles|compiled)\b/i;
 
+/** Any wording of completion. Without one of these, a task is not "reported complete". */
+const COMPLETION_WORDING_PATTERN =
+  /\b(exists?|built|finished|done|complete|completed|implemented|merged|shipped|deployed|released|landed|working|works|compiles|compiled|passes|passed|ready)\b/i;
+
 /** Wording that makes a sentence a decision, plan or rule rather than a report. */
 const DECISION_WORDING_PATTERN =
   /\b(decid\w*|agree\w*|approv\w*|plan\w*|priorit\w*|will|shall|should|must|going to|target\w*|milestone\w*)\b/i;
@@ -524,6 +528,29 @@ export function validateExtractedCandidates(params: {
       );
       type = 'task';
       taskStatus = 'reported_complete';
+    }
+
+    if (quotationVerification.status !== 'unverified') {
+      // A quoted passage that ends in a question mark is a question, whatever label it came with.
+      if (type !== 'question' && /\?\s*$/.test(quotation)) {
+        diagnostics.push(
+          `Candidate #${i + 1}: the quoted passage is a question, so it was filed as a question (the model had labelled it a ${type}).`,
+        );
+        type = 'question';
+        taskStatus = null;
+      }
+      // "Reported complete" is a claim that the notes report the work as done. It is kept only
+      // when the quoted words say so; otherwise the task is open.
+      if (
+        type === 'task' &&
+        taskStatus === 'reported_complete' &&
+        !COMPLETION_WORDING_PATTERN.test(quotation)
+      ) {
+        diagnostics.push(
+          `Candidate #${i + 1}: the quoted passage does not report completion, so the task was kept as open.`,
+        );
+        taskStatus = 'open';
+      }
     }
 
     // A "question" has to rest on text that asks something or marks it as undecided. When the

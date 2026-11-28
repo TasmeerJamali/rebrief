@@ -404,6 +404,48 @@ describe('validating extracted candidates', () => {
     expect(result.diagnostics.filter((d) => /completion report/.test(d))).toHaveLength(2);
   });
 
+  it('keeps "reported complete" only when the quoted words report completion, and files a quoted question as a question', async () => {
+    const project = await makeProject([
+      {
+        title: 'Status',
+        content: [
+          'The first milestone is a supervisor pilot across four districts.',
+          'Finished the schema migration yesterday.',
+          'Offline reload and conflict recovery remain unfinished.',
+          'Open question from the thread:',
+          'Should the manifest include full passages or only hashes?',
+        ].join('\n'),
+      },
+    ]);
+    const source = project.sources[0]!;
+    const result = validateExtractedCandidates({
+      workspaceId: project.workspace.id,
+      source,
+      revision: revisionOf(project, source),
+      rawJsonText: JSON.stringify({
+        candidates: [
+          // The model called a milestone "reported complete". The sentence reports nothing as done.
+          { type: 'task', statement: 'Supervisor pilot across four districts.', quotation: 'The first milestone is a supervisor pilot across four districts.', taskStatus: 'reported_complete' },
+          // This one really is a report of finished work.
+          { type: 'task', statement: 'Schema migration.', quotation: 'Finished the schema migration yesterday.', taskStatus: 'reported_complete' },
+          // "unfinished" is not a report of completion.
+          { type: 'task', statement: 'Offline reload and conflict recovery.', quotation: 'Offline reload and conflict recovery remain unfinished.', taskStatus: 'reported_complete' },
+          // A quoted question filed under another type.
+          { type: 'task', statement: 'Open question about the manifest content.', quotation: 'Open question from the thread:\nShould the manifest include full passages or only hashes?' },
+        ],
+      }),
+    });
+
+    expect(result.records.map((r) => [r.type, r.taskStatus])).toEqual([
+      ['task', 'open'],
+      ['task', 'reported_complete'],
+      ['task', 'open'],
+      ['question', null],
+    ]);
+    expect(result.diagnostics.filter((d) => /does not report completion/.test(d))).toHaveLength(2);
+    expect(result.diagnostics.filter((d) => /filed as a question/.test(d))).toHaveLength(1);
+  });
+
   it('caps the number of candidates used from one response', async () => {
     const lines = Array.from({ length: 12 }, (_, i) => `Decision number ${i} is recorded here.`);
     const project = await makeProject([{ title: 'Many', content: lines.join('\n') }]);
