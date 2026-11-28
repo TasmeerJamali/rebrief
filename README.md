@@ -28,11 +28,15 @@ and Firebase Hosting.
 
 | Part | State | Evidence |
 | --- | --- | --- |
-| Reading notes on the device through Firebase AI Logic (`ONLY_ON_DEVICE`) | Run for real in desktop Chrome on the author's machine, including the hosted release. | [evidence/README.md](evidence/README.md), sections 1 and 4 |
+| Reading notes on the device through Firebase AI Logic (`ONLY_ON_DEVICE`) | Run for real in desktop Chrome on the author's machine, including the hosted release. After the author's Chrome setting change, a real diagnostic and a fresh four-note extraction completed. The extraction produced 11 suggestions; one invented quotation was visibly flagged and manually rejected. | [evidence/README.md](evidence/README.md), sections 1, 4 and 5 |
 | Review, comparison, change review, handoff, Markdown and JSON export, offline reload | Built. Covered by unit tests and browser tests on the production build. | `npm test`, `npm run test:e2e` |
-| Cloud suggestions through Firebase AI Logic (`ONLY_IN_CLOUD`) with App Check | Real hosted attestation, cloud diagnostics and an approved two-item continuation completed on November 28. | [evidence/README.md](evidence/README.md), section 4 |
+| Cloud suggestions through Firebase AI Logic (`ONLY_IN_CLOUD`) with App Check | Real hosted attestation, cloud diagnostics and an approved two-item continuation completed on November 28. A later real cloud diagnostic also succeeded. | [evidence/README.md](evidence/README.md), sections 4 and 5 |
 | Hosted copy on Firebase Hosting | Deployed at [rebrief-c581d.web.app](https://rebrief-c581d.web.app), with the JavaScript build from `1ca33ee` and enforced Content-Security-Policy from `d2e4abb`. Real local and cloud diagnostics passed after enforcement. | [evidence/README.md](evidence/README.md), section 4 |
-| Chrome flag "Gemma 4 for Built-in AI" | Off in the earlier local series; not rechecked during the hosted session. Exact model generation remains unverified. | [evidence/README.md](evidence/README.md), sections 1 and 4 |
+| Chrome flag "Gemma 4 for Built-in AI" | Off in the earlier local series. The author later reported enabling it and relaunching. Fresh model preparation completed, and a real local diagnostic then succeeded in 1,835 ms with SDK `on_device`. The SDK does not identify the model generation. | [evidence/README.md](evidence/README.md), sections 1 and 5 |
+
+Release pull request [#2](https://github.com/TasmeerJamali/rebrief/pull/2) is merged into `main`
+at `604b8373d3907d8127180100f4e7b2d8549cc15a`. Its runtime files match the deployed `d2e4abb`
+release. The Devpost entry is still a draft; the video and personal declarations remain pending.
 
 ## The journey
 
@@ -231,6 +235,10 @@ not evidence that a real model ran. Real runs are listed in [evidence/README.md]
   is confirmed for you. The text rules catch some mislabels; they check wording, not meaning.
 - *Quote found* means the words are in the stored note. It does not mean they are true or were
   approved.
+- Quote checking does not automatically reject every invented quotation or block confirmation.
+  In the latest real four-note run, one of 11 suggestions quoted a sentence absent from the note.
+  The app displayed **Quote not found** and still enabled Confirm; the operator explicitly
+  rejected it. The remaining ten suggestions were left for review, not declared correct.
 - The private-passage rule only sees labels in the notes such as "Private:" or
   "do not share:". It does not detect sensitive content that carries no label, and it compares
   wording, so a model that restates a private line in entirely different words is not caught.
@@ -245,8 +253,10 @@ not evidence that a real model ran. Real runs are listed in [evidence/README.md]
 - A handoff you already copied or downloaded does not update itself. The file says when it was
   saved and whether it was current at that moment.
 - The November 28 hosted run saved a handoff that survived reload. Its Markdown download check
-  was inconclusive because the browser tool's download event timed out; copy completion was not
-  independently verified. Automated browser tests cover exports separately.
+  was inconclusive because the browser tool's download event timed out. A later copy attempt
+  displayed "Copied", but independent paste verification was blocked by the automation tool's
+  empty virtual clipboard. That does not establish an app failure or verify the copied content.
+  Automated browser tests cover exports separately.
 - The hosted cloud path and App Check have run for real. Exact on-device model generation, a real
   run with the machine's network fully off, and the public demo video remain pending. No network
   capture was retained for the hosted runs; the zero cloud-model request counts are app

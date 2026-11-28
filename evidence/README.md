@@ -169,8 +169,82 @@ unverified or unfinished.
 
 The structured observation record is
 [`real-chrome/hosted-observations-2026-11-28.json`](./real-chrome/hosted-observations-2026-11-28.json).
-This records a deployed working path, not a completed Devpost submission or a final merge.
+It preserves what was known during that observation window. Release pull request
+[#2](https://github.com/TasmeerJamali/rebrief/pull/2) subsequently merged into `main` at
+`604b8373d3907d8127180100f4e7b2d8549cc15a`, with runtime files matching the deployed `d2e4abb`
+release. The Devpost entry remains a draft.
 
 Earlier release verification independently passed 135/135 unit tests, the production build and
 the bundle check. The disclosure-only update also passed typechecking and 11/11 existing app UI
 tests. Those are separate checks, not fresh full-suite runs performed during the hosted journey.
+
+## 5. Follow-up after the author's Chrome setting change: November 28, 2026
+
+After being asked to enable **Gemma 4 for Built-in AI** and relaunch Chrome, the author replied
+"done". This records the author's report, not an independent inspection of the flag or the exact
+model generation. The browser policy still prevents automated inspection of `chrome://flags`.
+
+On returning to the hosted app, **Settings > This device** required a fresh model download.
+**Prepare on-device AI** was clicked, and the visible progress advanced from 0% through 90%.
+Preparation subsequently finished: the app explicitly displayed **"The on-device model is
+ready. Nothing has been analyzed yet."** and **Ready**, with the recent-runs display showing
+22:30 PKT (approximately 17:30 UTC). The earlier local successes remain recorded as earlier
+runs, not evidence of the newly selected model's generation.
+
+While preparation continued, a second tab on the hosted origin ran the fixed synthetic
+**Test cloud AI** diagnostic. At approximately 22:18 PKT (17:18 UTC), it reported a successful
+real `gemini-4-hydrogen` response in **63,252 ms**, SDK `inferenceSource: "in_cloud"`, and App
+Check. The response contained the diagnostic `nextStep` and referenced IDs. No project content,
+token value or network request body is recorded here.
+
+After preparation completed, **Test on-device AI** succeeded in **1,835 ms** with SDK
+`inferenceSource: "on_device"`. It returned the fixed synthetic test's JSON decision and
+quotation. The diagnostic recorded **Network at start: online** and the app's counter reported
+zero cloud-model endpoint requests. This was a genuine local model response, not a stand-in,
+but the counter is app instrumentation rather than an independent retained network trace.
+Neither the observed Ready state nor the SDK inference source identifies the model generation.
+The actual viewport showing this local result alongside the 63,252 ms cloud result is retained
+in [`post-flag-hybrid-diagnostics-2026-11-28.jpg`](./real-chrome/post-flag-hybrid-diagnostics-2026-11-28.jpg).
+
+At approximately 22:33 PKT (17:33 UTC), **Project menu > Try sample project** created a fresh
+fictional project while preserving the earlier saved project. **Review > Suggest items on this
+device** then completed over all four notes while the machine was online:
+
+| Source | Suggestions | Parts | Candidates automatically rejected | App-reported cloud-model requests |
+| --- | --- | --- | --- | --- |
+| A | 3 | 1 | 0 | 0 |
+| B | 4 | 1 | 0 | 0 |
+| C | 2 | 1 | 0 | 0 |
+| D | 2 | 1 | 0 | 0 |
+| **Total** | **11** | **4** | **0** | **0** |
+
+All 11 results initially remained suggestions, with **zero confirmed**. No exact total duration
+was observed. The request counts came from the app's recent-runs instrumentation, not an
+independent network trace.
+
+One Source B task read **"None specified for immediate action in the notes."** and cited **"No
+specific task was noted for immediate action."** The cited sentence was absent from the source,
+and the UI prominently displayed **Quote not found**. **Confirm remained enabled.** The app
+did not automatically reject this candidate; the operator explicitly chose **Reject**, leaving
+**10 to review and zero confirmed**. No claim is made that the remaining ten suggestions were
+correct. The screenshot before that manual rejection is retained in
+[`post-flag-unverified-quotation-2026-11-28.jpg`](./real-chrome/post-flag-unverified-quotation-2026-11-28.jpg).
+This observation shows an invented quotation being exposed for human review, not a system that
+automatically prevents every unsupported confirmation.
+
+A separate **Copy handoff** attempt displayed **Copied** in the app. An independent paste check
+could not read the content because the browser automation tool's virtual clipboard contained
+no data. The unsaved Add notes dialog used for that check was cancelled. This is a verification
+limitation: it neither establishes an app copy failure nor independently verifies the copied
+text. The earlier hosted download check also remains inconclusive.
+
+The current `main` commit was independently checked as
+`604b8373d3907d8127180100f4e7b2d8549cc15a`. The source, public assets, Firebase configuration and
+package files match the deployed `d2e4abb` release; the merge added documentation and evidence,
+not a different runtime build. No full test suite was rerun for these documentation updates.
+
+The follow-up record is
+[`post-flag-observations-2026-11-28.json`](./real-chrome/post-flag-observations-2026-11-28.json).
+A real fully network-off model run, completed export verification, the public demo video, the
+author's actual start date and eligibility declarations, and final Devpost submission remain
+pending.

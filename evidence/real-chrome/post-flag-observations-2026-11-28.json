@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "evidenceKind": "operator_observation_summary",
+  "date": "2026-11-28",
+  "timeZone": "UTC",
+  "timePrecision": "Observation times are approximate; measured durations and displayed local times were read from the app.",
+  "origin": "https://rebrief-c581d.web.app",
+  "observationMethod": "The operator used the connected browser extension to operate the author's live desktop Chrome on the hosted app. The Chrome setting change is user-reported. This is not a network trace or independent model identification.",
+  "release": {
+    "mergedPullRequest": "https://github.com/TasmeerJamali/rebrief/pull/2",
+    "mainCommitVerified": "604b8373d3907d8127180100f4e7b2d8549cc15a",
+    "deployedReleaseCommit": "d2e4abbfabc019122e0ea02e5f1cb5a5cc0e1de8",
+    "applicationBuildCommit": "1ca33ee283160836bad551d43caae5396af34dab",
+    "runtimeFilesMatchDeployedRelease": true,
+    "finalDevpostSubmissionVerified": false
+  },
+  "chromeSetting": {
+    "requestedManualAction": "Enable Gemma 4 for Built-in AI, relaunch Chrome, and return to the hosted app.",
+    "authorReply": "done",
+    "evidenceType": "User-reported completion of the requested manual step.",
+    "flagIndependentlyInspected": false,
+    "automatedFlagInspectionBlockedByBrowserPolicy": true,
+    "exactOnDeviceModelGenerationVerified": false
+  },
+  "observations": [
+    {
+      "action": "Settings > This device > Prepare on-device AI",
+      "initialState": "Fresh model download required.",
+      "prepareClicked": true,
+      "downloadProgressObservedFromPercent": 0,
+      "downloadProgressObservedThroughPercent": 90,
+      "statusAtLatestObservation": "Preparation finished. The app displayed: The on-device model is ready. Nothing has been analyzed yet.",
+      "approximateCompletionTimeUtc": "17:30",
+      "appRecentRunsDisplayedLocalTime": "22:30 PKT",
+      "readyObserved": true,
+      "successfulPostChangeLocalRunObserved": true
+    },
+    {
+      "action": "Settings > Diagnostics > Test cloud AI",
+      "surface": "Second tab on the hosted origin while local model preparation continued.",
+      "approximateTimeUtc": "17:18",
+      "appDisplayedLocalTime": "22:18 PKT",
+      "requestedMode": "ONLY_IN_CLOUD",
+      "model": "gemini-4-hydrogen",
+      "sdkInferenceSource": "in_cloud",
+      "durationMs": 63252,
+      "appCheckObserved": true,
+      "tokenValueRecorded": false,
+      "input": "Fixed synthetic diagnostic request; no user project content.",
+      "outputFieldsObserved": [
+        "nextStep",
+        "referencedIds"
+      ],
+      "modelResponseMocked": false,
+      "result": "Successful real cloud response."
+    },
+    {
+      "action": "Settings > Diagnostics > Test on-device AI after model preparation",
+      "timeUtc": "After preparation completed at approximately 17:30 UTC; exact test timestamp not recorded here.",
+      "requestedMode": "ONLY_ON_DEVICE",
+      "sdkInferenceSource": "on_device",
+      "durationMs": 1835,
+      "networkAtStart": "online",
+      "appInstrumentationCloudModelRequestCount": 0,
+      "requestCountEvidence": "Reported by app instrumentation; no independent network trace was retained.",
+      "input": "Fixed synthetic diagnostic request; no user project content.",
+      "outputFieldsObserved": [
+        "decision",
+        "quotation"
+      ],
+      "modelResponseMocked": false,
+      "result": "Successful real on-device response after the user's reported Chrome setting change and observed model preparation. The SDK inference source does not identify model generation."
+    },
+    {
+      "action": "Project menu > Try sample project, then Review > Suggest items on this device",
+      "approximateTimeUtc": "17:33",
+      "approximateLocalTime": "22:33 PKT",
+      "freshFictionalProjectCreated": true,
+      "earlierSavedProjectPreserved": true,
+      "requestedMode": "ONLY_ON_DEVICE",
+      "machineOnlineDuringRun": true,
+      "modelResponsesMocked": false,
+      "sourcesRead": 4,
+      "sourceRuns": [
+        {
+          "source": "A",
+          "suggestionsProduced": 3,
+          "parts": 1,
+          "candidatesRejectedByValidation": 0,
+          "appInstrumentationCloudModelRequestCount": 0
+        },
+        {
+          "source": "B",
+          "suggestionsProduced": 4,
+          "parts": 1,
+          "candidatesRejectedByValidation": 0,
+          "appInstrumentationCloudModelRequestCount": 0
+        },
+        {
+          "source": "C",
+          "suggestionsProduced": 2,
+          "parts": 1,
+          "candidatesRejectedByValidation": 0,
+          "appInstrumentationCloudModelRequestCount": 0
+        },
+        {
+          "source": "D",
+          "suggestionsProduced": 2,
+          "parts": 1,
+          "candidatesRejectedByValidation": 0,
+          "appInstrumentationCloudModelRequestCount": 0
+        }
+      ],
+      "totalSuggestionsProduced": 11,
+      "confirmedBeforeExplicitUiActions": 0,
+      "totalDurationObservedMs": null,
+      "requestCountEvidence": "Reported by the app recent-runs display; no independent network trace was retained.",
+      "manualRejection": {
+        "source": "B",
+        "type": "task",
+        "statement": "None specified for immediate action in the notes.",
+        "quotation": "No specific task was noted for immediate action.",
+        "visibleQuoteStatus": "Quote not found",
+        "confirmButtonEnabled": true,
+        "automaticallyRejectedByApp": false,
+        "operatorAction": "Reject",
+        "remainingToReview": 10,
+        "confirmedAfterRejection": 0
+      },
+      "remainingSuggestionsDeclaredCorrect": false,
+      "result": "Real four-note extraction completed. An invented task and quotation were visibly flagged, then explicitly rejected by the operator; confirmation was not automatically blocked."
+    },
+    {
+      "action": "Copy handoff, then independent paste verification",
+      "appDisplayedCopied": true,
+      "independentPasteVerificationSucceeded": false,
+      "automationVirtualClipboardContainedData": false,
+      "unsavedAddNotesDialogCancelled": true,
+      "copiedContentIndependentlyVerified": false,
+      "appCopyFailureEstablished": false,
+      "result": "Inconclusive independent verification: the automation tool's virtual clipboard contained no data. The app reported Copied."
+    }
+  ],
+  "limits": {
+    "networkCaptureRetained": false,
+    "requestBodyCaptured": false,
+    "exactOnDeviceModelGenerationVerified": false,
+    "successfulPostChangeLocalRunVerified": true,
+    "realFullyNetworkOffRunVerified": false,
+    "hostedDownloadCompletionVerified": false,
+    "hostedCopyContentIndependentlyVerified": false,
+    "publicDemoVideoComplete": false,
+    "actualProjectStartDateSupplied": false,
+    "personalEligibilityDeclarationsConfirmed": false,
+    "devpostSubmissionVerified": false,
+    "fullTestSuiteRerunForDocumentationUpdate": false
+  },
+  "artifacts": [
+    {
+      "path": "evidence/real-chrome/post-flag-hybrid-diagnostics-2026-11-28.jpg",
+      "mediaType": "image/jpeg",
+      "description": "Actual hosted viewport displaying the 1,835 ms on-device diagnostic after model preparation and the 63,252 ms real cloud diagnostic."
+    },
+    {
+      "path": "evidence/real-chrome/post-flag-unverified-quotation-2026-11-28.jpg",
+      "mediaType": "image/jpeg",
+      "description": "Actual hosted viewport before manual rejection of an invented Source B task quotation. The app displays Quote not found while Confirm remains enabled."
+    }
+  ]
+}
