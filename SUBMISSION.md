@@ -17,23 +17,43 @@ Done:
 - [x] All sample content is fictional and says so in the app
 - [x] On-device path run for real in desktop Chrome and recorded in [evidence/README.md](evidence/README.md)
 - [x] Unit tests, browser tests and the bundle check pass (see the pull request for the last run)
+- [x] Personal Firebase project created; real hosted App Check and cloud inference observed
+- [x] App deployed to Firebase Hosting; approved two-item cloud continuation completed on the hosted origin
+- [x] Enforced Content-Security-Policy served; real local and cloud diagnostics repeated with it enabled
+- [x] Hosted handoff saved and preserved after reload
+- [x] Hosted URL filled in below
+- [x] Devpost draft populated with project description, technology, links and judge instructions
+- [x] Official rules/FAQ rechecked November 28: AI coding assistants are allowed; no separate mandatory AI-tool disclosure note was found
 
-Not done yet (each needs the author):
+Still pending:
 
-- [ ] Firebase project created and the cloud path checked with real App Check
-      ([FIREBASE_SETUP.md](FIREBASE_SETUP.md), steps 1 to 6)
-- [ ] App deployed to Firebase Hosting and the cloud path checked on the hosted origin (step 7)
 - [ ] Chrome flag "Gemma 4 for Built-in AI" enabled and one real run recorded with it on
 - [ ] One real run with the network fully off (Wi-Fi off, then "Suggest items on this device")
+- [ ] Final hosted download and copy checks completed (the observed download check was inconclusive)
 - [ ] Demo video recorded from [DEMO_SCRIPT.md](DEMO_SCRIPT.md), uploaded to YouTube
-- [ ] Hosted URL and video link filled in below
-- [ ] Check whether the rules ask for a note on the use of AI coding tools, and add one if so
+- [ ] Video link filled in below
+- [ ] Actual project start date supplied by the author
+- [ ] Author confirms the three personal eligibility declarations: age, eligible residence and no sponsor affiliation
+- [ ] Final submission revision and Devpost submission completed
+
+Devpost draft `1317393-rebrief` currently reports **2/5 complete**. Its name and pitch, project
+story, tags (Firebase, React, Vite, TypeScript, Firebase AI Logic), live app and repository links,
+individual/Pakistan/new-project/Web-platform fields, technology explanation, judge instructions
+and Apache-2.0 license URL have been saved. The required video, actual project start date and three
+personal eligibility declarations are still missing. The start date cannot be inferred reliably
+from the first commit. The final terms checkbox and **Submit project** have not been used; this
+is a draft, not a submitted entry.
 
 ## Links
 
 - Repository: <https://github.com/TasmeerJamali/rebrief>
-- Hosted app: not deployed yet
+- Hosted app: <https://rebrief-c581d.web.app>
 - Video: not recorded yet
+
+Hosted observations on November 28 began with commit
+`1ca33ee283160836bad551d43caae5396af34dab`. The final diagnostics used the same JavaScript build
+after CSP-only commit `d2e4abbfabc019122e0ea02e5f1cb5a5cc0e1de8` was deployed. These are observed
+deployment revisions, not a claim that the final submission revision is merged.
 
 ## Name and tagline
 
@@ -150,9 +170,9 @@ here, and only this text goes there" is a boundary a person can check. Fallback 
 
 ## What is next
 
-- A real run of the cloud path and a hosted copy (see the list at the top).
-- A Content-Security-Policy that pins the page to its own origin plus the Firebase and reCAPTCHA
-  hosts, once checked against the real reCAPTCHA flow.
+- Verify the required local-model setup and a real run with the machine's network fully off.
+- Complete hosted download and copy checks; the saved handoff already survived reload.
+- Record the public demo video and complete the Devpost submission.
 - Import from more places: a folder of notes, a pasted chat export with speakers kept apart.
 - A diff view between two revisions of the same note.
 - Letting a handoff be re-imported to see what has changed since it was written.
@@ -172,7 +192,10 @@ here, and only this text goes there" is a boundary a person can check. Fallback 
 
 ## Testing instructions for judges
 
-No account and no keys are needed for anything except the optional cloud step.
+The hosted app supplies its Firebase configuration. Judges do not need an account or configuration
+keys. For a local copy, cloud suggestions need a Firebase project configured as described in
+[FIREBASE_SETUP.md](FIREBASE_SETUP.md). Use the fictional sample for the unpaid cloud demo and
+review the provider's data-use and regional requirements in that guide.
 
 1. Open the app in desktop Chrome (hosted URL above, or `npm ci && npm run dev`).
 2. Choose **Try sample project**. Four fictional notes are loaded.
@@ -187,7 +210,7 @@ No account and no keys are needed for anything except the optional cloud step.
 7. Go to **Sources**, open note B, choose **... > Replace with a new revision > Use the sample
    revision 2 > Save new revision**. The items that cited it return to **Needs review** and the
    handoff is marked stale.
-8. Optional, needs the hosted app or your own Firebase project: **Handoff > Suggest next steps**,
+8. On the hosted app, optionally use **Handoff > Suggest next steps**,
    tick items, read the text, **Approve this content**, **Send to cloud**.
 9. **Settings > Diagnostics** runs one fixed synthetic request on each side and reports what was
    observed.
@@ -196,6 +219,16 @@ No account and no keys are needed for anything except the optional cloud step.
 
 - The repository's first commit is dated November 28, 2026. Nothing was reused from earlier work.
 - All sample content is fictional.
-- As of November 28, 2026 the cloud path has been tested only against synthetic endpoints, the
-  app is not deployed, and the real on-device runs did not use the Gemma 4 flag. Details are in
-  [evidence/README.md](evidence/README.md).
+- On November 28, the hosted app completed real App Check attestation, a real cloud diagnostic
+  request and a real approved continuation using two fictional records. Source A also produced
+  four real on-device suggestions and rejected one candidate before explicit user confirmation.
+  Real local and cloud diagnostics passed again after CSP enforcement was deployed. No model
+  response was mocked in those hosted observations.
+- The exact local-model generation and a real fully network-off run remain unverified. The Gemma
+  4 flag was off in the earlier local series and was not rechecked during the hosted session;
+  checking it requires a manual browser step. The latest local diagnostic ran while online. No
+  network capture was retained for the hosted runs; zero cloud-model request counts came from
+  app instrumentation. Details and limits are in [evidence/README.md](evidence/README.md).
+- The saved hosted handoff survived reload. Hosted download completion was not established after
+  the browser tool's download event timed out, and copy completion was not independently verified.
+  The automated browser suite covers exports separately.

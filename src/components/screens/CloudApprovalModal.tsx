@@ -255,6 +255,20 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
         </>
       }
     >
+      <aside className="callout" aria-label="Google cloud data use" data-testid="cloud-provider-data-use">
+        <strong>Google cloud data use</strong>
+        <span>
+          Data handling depends on the project's billing setup. Unpaid Gemini Developer API requests
+          and replies are used to improve Google products and may be read by human reviewers. Do not
+          send personal, sensitive or confidential information through an unpaid project. Paid-service
+          terms differ: prompts and replies are not used for product improvement, but limited
+          safety-related retention still applies.{' '}
+          <a href="https://aistudio.google.com/docs/terms" target="_blank" rel="noopener noreferrer">
+            Read Google's data-use terms.
+          </a>
+        </span>
+      </aside>
+
       <section className="approval-step" aria-labelledby="approval-step-choose">
         <div className="approval-step-head">
           <div>

@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 1,
+  "evidenceKind": "operator_observation_summary",
+  "date": "2026-11-28",
+  "timeZone": "UTC",
+  "timePrecision": "Times are approximate; measured durations are given in milliseconds.",
+  "origin": "https://rebrief-c581d.web.app",
+  "releaseCommit": "d2e4abbfabc019122e0ea02e5f1cb5a5cc0e1de8",
+  "observationMethod": "The deployment operator used the connected browser extension to operate the author's live desktop Chrome on the hosted app. This record summarizes the observed UI and console results; it is not a network trace.",
+  "browser": {
+    "product": "Google Chrome",
+    "platform": "Author's desktop",
+    "exactVersionRecaptured": false,
+    "modelResponsesMocked": false,
+    "appCheckResponsesMocked": false,
+    "recaptchaResponsesMocked": false
+  },
+  "deployment": {
+    "approximateTimeUtc": "16:24",
+    "environment": "Authorized Google Cloud Shell",
+    "nodeVersion": "26.13.0",
+    "firebaseCliVersion": "15.34.2",
+    "productionBuild": "passed",
+    "productionBundleCheck": {
+      "result": "passed",
+      "filesChecked": 14,
+      "debugTokenMarkerFound": false
+    },
+    "initialCommit": "1ca33ee283160836bad551d43caae5396af34dab",
+    "cspOnlyUpdate": {
+      "commit": "d2e4abbfabc019122e0ea02e5f1cb5a5cc0e1de8",
+      "approximateTimeUtc": "16:33:47",
+      "result": "Deployed successfully.",
+      "javascriptBuildChanged": false,
+      "javascriptBuildCommit": "1ca33ee283160836bad551d43caae5396af34dab",
+      "finalBrowserReloadUrl": "https://rebrief-c581d.web.app/?release=d2e4abb"
+    }
+  },
+  "firebaseConfigurationObserved": {
+    "projectId": "rebrief-c581d",
+    "plan": "Spark, shown as a $0 plan",
+    "appCheckProvider": "reCAPTCHA Enterprise",
+    "recaptchaRegisteredDomains": [
+      "rebrief-c581d.web.app",
+      "rebrief-c581d.firebaseapp.com"
+    ],
+    "aiLogicEnforcement": "Basic enforced",
+    "replayProtection": "off"
+  },
+  "observations": [
+    {
+      "action": "Check App Check now",
+      "timeUtc": "After deployment; exact time not recorded",
+      "result": "App Check issued a token on the hosted origin.",
+      "tokenValueRecorded": false
+    },
+    {
+      "action": "Settings > Diagnostics > Test cloud AI",
+      "approximateTimeUtc": "16:26",
+      "requestedMode": "ONLY_IN_CLOUD",
+      "model": "gemini-4-hydrogen",
+      "sdkInferenceSource": "in_cloud",
+      "durationMs": 17009,
+      "input": "Fixed synthetic diagnostic request; no user project content.",
+      "outputFieldsObserved": [
+        "nextStep",
+        "referencedIds"
+      ],
+      "result": "Successful real cloud response."
+    },
+    {
+      "action": "Suggest items on this device",
+      "approximateTimeUtcWindow": "Between the 16:26 and 16:29 cloud runs",
+      "requestedMode": "ONLY_ON_DEVICE",
+      "input": "Fictional sample Source A",
+      "inputCharacters": 451,
+      "suggestionsProduced": 4,
+      "confirmedBeforeExplicitUiActions": 0,
+      "result": "Successful real local extraction. Two unfinished task records were subsequently confirmed through explicit UI actions.",
+      "candidatesRejected": 1,
+      "appInstrumentationCloudModelRequestCount": 0,
+      "requestCountEvidence": "Reported by the app recent-runs display; no independent network trace was retained."
+    },
+    {
+      "action": "Handoff > Suggest next steps > Approve this content > Send to cloud",
+      "approximateTimeUtc": "16:29",
+      "requestedMode": "ONLY_IN_CLOUD",
+      "selectedRecordCount": 2,
+      "selectedRecordDescription": "Fictional unfinished tasks confirmed through the UI.",
+      "includedSupportingQuotations": true,
+      "includedSourceTitles": true,
+      "outgoingPreview": {
+        "characters": 1651,
+        "completePreviewInspected": true,
+        "unselectedRawNotesAbsentFromPreview": [
+          "Source B",
+          "Source C",
+          "Source D"
+        ],
+        "requestBodyCaptured": false
+      },
+      "response": {
+        "suggestedNextSteps": 2,
+        "risks": 2,
+        "citationObservation": "The response cited the two selected records; displayed citations matched those selected IDs.",
+        "fullResponseTextRecorded": false
+      },
+      "reviewStateAfterResponse": {
+        "confirmedTasks": 2,
+        "confirmedTasksStillOpen": 2,
+        "otherUnreviewedSuggestions": 2,
+        "cloudResponseChangedConfirmedItemsOrCompletedTasks": false
+      },
+      "result": "Successful real approved cloud continuation."
+    },
+    {
+      "action": "Save handoff and inspect after reload",
+      "approximateTimeUtc": "16:31",
+      "saveSucceeded": true,
+      "persistedAfterLaterReload": true,
+      "confirmedTasksStillOpen": 2,
+      "cloudSuggestionsPersisted": true,
+      "result": "The saved handoff survived the later hosted app reload."
+    },
+    {
+      "action": "Hosted Markdown download and copy verification",
+      "timeUtc": "During the hosted journey; exact time not recorded",
+      "markdownDownloadClicked": true,
+      "browserToolDownloadEventTimedOut": true,
+      "downloadCompletionEstablished": false,
+      "copyCompletionIndependentlyVerified": false,
+      "result": "Inconclusive. The browser tool timeout did not establish whether a file was saved. Automated browser tests cover exports separately."
+    },
+    {
+      "action": "Local diagnostic after enforced CSP deployment",
+      "approximateTimeUtc": "16:36",
+      "requestedMode": "ONLY_ON_DEVICE",
+      "sdkInferenceSource": "on_device",
+      "durationMs": 16551,
+      "machineOnline": true,
+      "appInstrumentationCloudModelRequestCount": 0,
+      "requestCountEvidence": "Reported by app instrumentation; no independent network trace was retained.",
+      "cspMode": "enforced",
+      "result": "Successful real on-device response."
+    },
+    {
+      "action": "Cloud diagnostic after enforced CSP deployment",
+      "approximateTimeUtc": "16:37",
+      "requestedMode": "ONLY_IN_CLOUD",
+      "model": "gemini-4-hydrogen",
+      "sdkInferenceSource": "in_cloud",
+      "durationMs": 4919,
+      "appCheckTokenIssued": true,
+      "tokenValueRecorded": false,
+      "cspMode": "enforced",
+      "result": "Successful real cloud response."
+    }
+  ],
+  "securityHeaderObservation": {
+    "cspModeDuringInitialRuns": "report-only",
+    "cspModeDuringFinalDiagnostics": "enforced",
+    "publicHeaderCheck": {
+      "approximateTimeUtc": "16:34",
+      "method": "Public curl HEAD request",
+      "headerObserved": "Content-Security-Policy",
+      "reportOnly": false
+    },
+    "cspViolationsInCapturedConsoleEntries": 0,
+    "otherCapturedWarnings": [
+      "App Check automatic token refresh warning"
+    ],
+    "enforcedCspVerifiedInThisObservationWindow": true
+  },
+  "separateVerification": {
+    "earlierReleaseReview": {
+      "unitTestsPassed": 135,
+      "unitTestsTotal": 135,
+      "productionBuild": "passed",
+      "bundleCheck": "passed"
+    },
+    "disclosureCopyUpdate": {
+      "typecheck": "passed",
+      "appUiTestsPassed": 11,
+      "appUiTestsTotal": 11
+    },
+    "scopeNote": "These checks are separate from the live hosted journey, not fresh full-suite runs during that journey."
+  },
+  "limits": {
+    "networkCaptureRetained": false,
+    "networkRequestCount": null,
+    "zeroNetworkClaim": false,
+    "gemma4FlagCheckedInHostedSession": false,
+    "gemma4FlagEarlierLocalObservation": "off",
+    "exactOnDeviceModelGenerationVerified": false,
+    "realFullyNetworkOffRunVerified": false,
+    "finalHostedExportsVerifiedInThisObservationWindow": false,
+    "publicDemoVideoComplete": false,
+    "devpostSubmissionVerified": false,
+    "finalSubmissionRevisionMergeVerified": false,
+    "cloudModelRequestCounterScope": "The app reported zero cloud-model endpoint requests for Source A extraction and the final local diagnostic. This is app instrumentation, not a retained network capture or a count of all network traffic.",
+    "chromeFlagsAutomationAccess": "Blocked by browser policy. No workaround was attempted; checking or enabling the flag requires a manual browser step.",
+    "hostedExportVerificationDetail": "The Markdown download event timed out in the browser tool, so download completion was not established. Copy completion was not independently verified. Saving the handoff and its persistence after reload were observed separately."
+  },
+  "applicationBuildCommit": "1ca33ee283160836bad551d43caae5396af34dab",
+  "artifacts": [
+    {
+      "path": "evidence/real-chrome/hosted-hybrid-diagnostics-2026-11-28.jpg",
+      "mediaType": "image/jpeg",
+      "description": "Hosted diagnostic display after the final real local and cloud calls under enforced CSP.",
+      "jpegBytesVerified": true
+    }
+  ]
+}

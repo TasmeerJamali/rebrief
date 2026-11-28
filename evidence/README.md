@@ -36,9 +36,10 @@ Nothing was confirmed by the app.
 Earlier the same day (12:31 to 12:32 UTC, development server) four runs reported `on_device` with
 0 cloud requests and took 27.9 s (first run after loading the model), 9.8 s, 5.3 s and 9.1 s.
 
-The last real run was on commit `e792130`. The commits after it changed how the cloud
-configuration is read, a build guard, one diagnostics log line and the documents. They did not
-touch the on-device path. No real run was made on those later commits.
+The last run in this earlier local series was on commit `e792130`. The immediately following
+commits changed how the cloud configuration is read, a build guard, one diagnostics log line and
+the documents, without changing the on-device path. Those commits were not exercised by this
+local series. A later real run on the hosted release is recorded separately in section 4.
 
 The exact numbers are in [`real-chrome/observations-2026-11-28.json`](./real-chrome/observations-2026-11-28.json).
 Two screenshots from the real run are in [`real-chrome/`](./real-chrome/).
@@ -55,9 +56,10 @@ model answers (see `src/domain/evidence.ts`):
   never as a decision;
 - no suggestion is built on a passage the notes label as private.
 
-These rules were tightened again after the last real run (negated sentences such as "is not
+These rules were tightened again after the local series above (negated sentences such as "is not
 finished" are no longer read as completion, and a suggestion that repeats private wording while
-quoting something else is not offered). Those changes are covered by unit tests only.
+quoting something else is not offered). Those particular cases are covered by unit tests; the
+later hosted Source A smoke test does not establish their behavior on every real model response.
 
 ### What these runs do not show
 
@@ -67,9 +69,10 @@ quoting something else is not offered). Those changes are covered by unit tests 
 - **A run with the network fully off.** In the 13:52 run only the app's own server was stopped;
   the machine stayed online. The network-off case is covered by a browser test with a synthetic
   model (section 2), not by a real model run.
-- **Anything about the cloud path.** No Firebase project was configured, so no request went to a
-  Google model endpoint and App Check was never exercised for real.
-- **A hosted copy.** Nothing was deployed.
+- **Anything about the cloud path.** No Firebase project was configured during this earlier
+  local series, so it did not exercise a Google cloud model or App Check. See section 4 for the
+  later hosted checks.
+- **A hosted copy.** This local series preceded deployment. See section 4.
 
 ## 2. Synthetic tests
 
@@ -111,4 +114,63 @@ review, that note text could add headings to exported Markdown, was confirmed an
   1366x768, 1024x768 and 390x844. Captured by `npm run screenshots` in an automated Chrome that
   has no on-device model, so they show the manual path and the pre-written sample review. The
   capture reported no sideways overflow in any state.
-- [`real-chrome/`](./real-chrome/): two screenshots from the real on-device run above.
+- [`real-chrome/`](./real-chrome/): two screenshots from the real on-device run above, plus the
+  hosted hybrid diagnostics screenshot described below.
+
+## 4. Hosted release observations: November 28, 2026
+
+The release was deployed to <https://rebrief-c581d.web.app> from commit
+`1ca33ee283160836bad551d43caae5396af34dab` at approximately 16:24 UTC. Deployment ran in
+authorized Google Cloud Shell with Node 26.13.0 and Firebase CLI 15.34.2. The production build
+passed; `check:bundle` checked 14 files and found no debug-token marker.
+
+A CSP-only update, commit `d2e4abbfabc019122e0ea02e5f1cb5a5cc0e1de8`, was deployed at
+approximately 16:33:47 UTC with the JavaScript build unchanged from `1ca33ee`. A public `curl`
+HEAD check at approximately 16:34 UTC confirmed an enforced `Content-Security-Policy` response
+header. The hosted app was then reloaded with `?release=d2e4abb` for the final diagnostics.
+
+The app was then operated through its own controls in the author's desktop Chrome using the
+connected browser extension. No model, reCAPTCHA or App Check response was mocked. The project
+was observed on the Spark plan at $0, with reCAPTCHA Enterprise registered for
+`rebrief-c581d.web.app` and `rebrief-c581d.firebaseapp.com`. Firebase AI Logic showed Basic
+enforcement enabled and replay protection off.
+
+| Approximate time (UTC) | Operation | Observed result |
+| --- | --- | --- |
+| After deployment | Hosted **Check App Check now** | App Check issued a token on the production origin. No token value is recorded here. |
+| 16:26 | **Settings > Diagnostics > Test cloud AI** | Real `gemini-4-hydrogen` response in 17,009 ms; SDK `inferenceSource: "in_cloud"`. The fixed fictional request returned a next step and referenced IDs. |
+| Between 16:26 and 16:29 | Sample Source A, 451 characters, **Suggest items on this device** | The `ONLY_ON_DEVICE` path produced four suggestions and rejected one candidate. The app counter reported zero cloud-model endpoint requests. None of the suggestions were confirmed until explicit UI actions confirmed two unfinished tasks. |
+| 16:29 | **Handoff > Suggest next steps**, select two fictional tasks, approve, send | The full 1,651-character outgoing preview was inspected. Supporting quotations and source titles were included; unselected raw notes B, C and D were absent from that preview. The real cloud response contained two suggested next steps and two risks, citing the two selected records. |
+| After that response | Inspect the review state | Two confirmed tasks remained open and two other suggestions remained unreviewed. The cloud response did not confirm or complete them. |
+| 16:31 | **Save handoff**, then inspect after the later reload | The saved handoff persisted with two confirmed open tasks and the cloud suggestions. |
+| 16:36 | Local diagnostic after enforced CSP was deployed | Real SDK `inferenceSource: "on_device"` in 16,551 ms. The machine was online. App instrumentation reported zero cloud-model endpoint requests. |
+| 16:37 | Cloud diagnostic after enforced CSP was deployed | Real `gemini-4-hydrogen` response in 4,919 ms; SDK `inferenceSource: "in_cloud"`, with an App Check token. |
+
+The first hosted runs used a report-only Content-Security-Policy. The final local and cloud
+diagnostics above ran after enforcement was deployed and the response header was checked. No CSP
+violation appeared in the captured console entries; the only captured warning concerned App
+Check automatic token refresh. The final diagnostic display is retained in
+[`hosted-hybrid-diagnostics-2026-11-28.jpg`](./real-chrome/hosted-hybrid-diagnostics-2026-11-28.jpg).
+
+The hosted **Markdown download** was clicked, but the browser tool's download event timed out.
+That did not establish whether a file was saved. **Copy handoff** completion was also not
+independently verified. Saving and reloading the handoff succeeded; these hosted download and
+copy checks remain inconclusive. The baseline automated browser suite covers exports separately.
+
+**Evidence limits:** No request-body trace or network capture was retained for these hosted
+runs. The outgoing-content observation describes the visible pre-send preview, not an
+independent capture of the transmitted body. The zero cloud-model request counts are the app's
+instrumentation, not an independently retained network trace, and no zero-network claim is made.
+The Gemma 4 flag was not checked in this hosted session; it had been off in the earlier local
+series. Browser automation policy blocked `chrome://flags`; no workaround was attempted, and
+checking or enabling the flag requires a manual browser step. The exact on-device model
+generation, a real run with the machine's network fully off, and the public demo video remain
+unverified or unfinished.
+
+The structured observation record is
+[`real-chrome/hosted-observations-2026-11-28.json`](./real-chrome/hosted-observations-2026-11-28.json).
+This records a deployed working path, not a completed Devpost submission or a final merge.
+
+Earlier release verification independently passed 135/135 unit tests, the production build and
+the bundle check. The disclosure-only update also passed typechecking and 11/11 existing app UI
+tests. Those are separate checks, not fresh full-suite runs performed during the hosted journey.
