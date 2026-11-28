@@ -1,8 +1,9 @@
 /**
- * Independent browser-side egress observer for honest diagnostic reporting.
- * Checks Resource Timing entries for Firebase AI Logic / Gemini / App Check endpoints
- * during a bounded diagnostic probe or local extraction window—never claiming "no cloud fallback"
- * merely from catching an exception.
+ * Browser-side observer used for honest reporting in diagnostics.
+ *
+ * It reads the browser's Resource Timing entries for a bounded window (one diagnostic test or one
+ * extraction run) and counts requests to Firebase AI Logic, Gemini and App Check hosts. A caught
+ * exception is never treated as proof that nothing was sent; only this count is reported.
  */
 
 const CLOUD_INFERENCE_HOSTS = [

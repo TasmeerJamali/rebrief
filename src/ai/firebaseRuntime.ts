@@ -200,13 +200,17 @@ export function readResolvedFirebaseCloudConfig(): {
     }
   }
 
-  const env = import.meta.env ?? {};
-  const apiKey = env.VITE_FIREBASE_API_KEY as string | undefined;
-  const projectId = env.VITE_FIREBASE_PROJECT_ID as string | undefined;
-  const appId = env.VITE_FIREBASE_APP_ID as string | undefined;
-  const recaptchaKey = env.VITE_FIREBASE_RECAPTCHA_ENTERPRISE_SITE_KEY as string | undefined;
-  const cloudModelName = isRealConfiguredValue(env.VITE_FIREBASE_CLOUD_MODEL as string | undefined)
-    ? (env.VITE_FIREBASE_CLOUD_MODEL as string).trim()
+  // Each value is read by its full static name. Reading `import.meta.env` as a whole object
+  // would copy every VITE_ variable into the bundle, including a local App Check debug token.
+  const apiKey = import.meta.env.VITE_FIREBASE_API_KEY as string | undefined;
+  const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined;
+  const appId = import.meta.env.VITE_FIREBASE_APP_ID as string | undefined;
+  const recaptchaKey = import.meta.env.VITE_FIREBASE_RECAPTCHA_ENTERPRISE_SITE_KEY as
+    | string
+    | undefined;
+  const configuredModel = import.meta.env.VITE_FIREBASE_CLOUD_MODEL as string | undefined;
+  const cloudModelName = isRealConfiguredValue(configuredModel)
+    ? configuredModel.trim()
     : DEFAULT_CLOUD_MODEL_NAME;
 
   const missing: string[] = [];
@@ -224,22 +228,29 @@ export function readResolvedFirebaseCloudConfig(): {
     };
   }
 
+  // Development only. A production build replaces this variable with `undefined` and fails if
+  // the token text is found anywhere in its output (see vite.config.ts).
   const debugToken = import.meta.env.DEV
-    ? (env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN as string | undefined)?.trim() || undefined
+    ? (import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN as string | undefined)?.trim() ||
+      undefined
     : undefined;
 
   return {
     config: {
       apiKey: apiKey!.trim(),
-      authDomain: (env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim() || undefined,
+      authDomain:
+        (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim() || undefined,
       projectId: projectId!.trim(),
-      storageBucket: (env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined)?.trim() || undefined,
+      storageBucket:
+        (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined)?.trim() || undefined,
       messagingSenderId:
-        (env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined)?.trim() || undefined,
+        (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined)?.trim() ||
+        undefined,
       appId: appId!.trim(),
       recaptchaEnterpriseSiteKey: recaptchaKey!.trim(),
       useLimitedUseAppCheckTokens:
-        String(env.VITE_FIREBASE_APPCHECK_LIMITED_USE_TOKENS ?? 'false').toLowerCase() === 'true',
+        String(import.meta.env.VITE_FIREBASE_APPCHECK_LIMITED_USE_TOKENS ?? 'false').toLowerCase() ===
+        'true',
       cloudModelName,
       devDebugToken: debugToken,
       configSource: 'vite_env',

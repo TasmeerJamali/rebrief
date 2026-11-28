@@ -2,7 +2,7 @@
   "name": "rebrief",
   "version": "0.1.0",
   "private": false,
-  "description": "Review what changed before your next AI session. Privacy-first hybrid AI handoff workspace built with Firebase AI Logic.",
+  "description": "Review what changed before your next AI session. Notes are read on your device; only text you approve can reach a cloud model. Built with Firebase AI Logic.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -18,7 +18,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "probe:chrome": "node scripts/probe-chrome-hybrid.mjs"
+    "check:bundle": "node scripts/check-production-bundle.mjs",
+    "screenshots": "node scripts/capture-screenshots.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "5.3.0",

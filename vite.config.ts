@@ -59,8 +59,54 @@ function rebriefOfflineSwPlugin(): Plugin {
   };
 }
 
+/**
+ * App Check debug tokens are for local development only. One that sits in `.env.local` must
+ * never become part of a production bundle, where anyone could read it and use it to pass App
+ * Check for the project. During a build the variable is replaced with `undefined`, and the
+ * finished output is scanned as a second check: if the token text is found, the build fails.
+ */
+function rebriefNoDebugTokenInBuildPlugin(): Plugin {
+  let outDir = 'dist';
+  let tokenText = '';
+  return {
+    name: 'rebrief-no-debug-token-in-build',
+    apply: 'build',
+    config() {
+      return {
+        define: { 'import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN': 'undefined' },
+      };
+    },
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+      tokenText = String(config.env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN ?? '').trim();
+    },
+    writeBundle() {
+      // "true" only asks the SDK to print a new token; it is not a secret.
+      if (tokenText.length < 8) return;
+      const offenders: string[] = [];
+      const scan = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            scan(full);
+          } else if (fs.readFileSync(full).includes(tokenText)) {
+            offenders.push(path.relative(outDir, full));
+          }
+        }
+      };
+      scan(outDir);
+      if (offenders.length > 0) {
+        throw new Error(
+          `Build stopped: the App Check debug token from the environment was found in ${offenders.join(', ')}. ` +
+            'Debug tokens must not ship. Remove VITE_FIREBASE_APPCHECK_DEBUG_TOKEN before building.',
+        );
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), rebriefOfflineSwPlugin()],
+  plugins: [react(), rebriefOfflineSwPlugin(), rebriefNoDebugTokenInBuildPlugin()],
   build: {
     target: 'es2022',
     sourcemap: false,

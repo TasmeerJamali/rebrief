@@ -225,7 +225,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         ok: res.observedInferenceSource === 'ON_DEVICE',
         latencyMs: res.latencyMs,
         onlineAtStart,
-        detail: `Fixed synthetic test. ${egressLine}`,
+        // The log line adds the observed request count itself when the browser can report it.
+        detail: res.egress.supported
+          ? 'Fixed synthetic test, no project data.'
+          : 'Fixed synthetic test, no project data. This browser cannot report network requests for the test window.',
       });
     } catch (err) {
       setLocalTest({
