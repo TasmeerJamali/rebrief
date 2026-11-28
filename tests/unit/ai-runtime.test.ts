@@ -418,6 +418,38 @@ describe('approved content and the cloud path', () => {
     expect(net.calls.some((c) => c.body.includes('APPROVED TEXT 7781'))).toBe(false);
   });
 
+  it('runs the last check after App Check has answered and before the model request', async () => {
+    saveSessionFirebaseConfigOverride({ ...CLOUD_CONFIG, appId: '1:1234567890:web:cccc3333' });
+    const net = cloudNetwork(() => modelText('{"summary":"ok"}'));
+    const order: string[] = [];
+
+    // 1. The check passes: it ran after the App Check exchange and before the model request.
+    await createFirebaseOnlyInCloudRunner().generateCloudStructuredJson({
+      renderedPrompt: 'INSTRUCTIONS\nfirst approved text',
+      schema: CLOUD_CONTINUATION_SCHEMA,
+      beforeTransmit: () => {
+        order.push(
+          `check:appcheck=${net.calls.some((c) => c.url.includes('firebaseappcheck'))}:model=${net.calls.some((c) => c.url.includes('firebasevertexai'))}`,
+        );
+      },
+    });
+    expect(order).toEqual(['check:appcheck=true:model=false']);
+    expect(net.calls.filter((c) => c.url.includes('firebasevertexai')).length).toBe(1);
+
+    // 2. The check fails: nothing more is transmitted.
+    await expect(
+      createFirebaseOnlyInCloudRunner().generateCloudStructuredJson({
+        renderedPrompt: 'INSTRUCTIONS\nSECOND APPROVED TEXT 5512',
+        schema: CLOUD_CONTINUATION_SCHEMA,
+        beforeTransmit: () => {
+          throw new Error('approval no longer holds');
+        },
+      }),
+    ).rejects.toThrow();
+    expect(net.calls.filter((c) => c.url.includes('firebasevertexai')).length).toBe(1);
+    expect(net.calls.some((c) => c.body.includes('SECOND APPROVED TEXT 5512'))).toBe(false);
+  });
+
   it('retries a rate limit once, against the same cloud endpoint', async () => {
     saveSessionFirebaseConfigOverride(CLOUD_CONFIG);
     let modelCalls = 0;
@@ -502,21 +534,90 @@ describe('failure classification', () => {
 });
 
 describe('observing network requests', () => {
-  it('counts requests to cloud model and App Check hosts made during a window', () => {
-    const entries: { name: string }[] = [{ name: 'http://localhost/assets/app.js' }];
-    vi.spyOn(performance, 'getEntriesByType').mockImplementation(
-      () => entries as unknown as PerformanceEntryList,
-    );
+  type Entry = { name: string; startTime: number };
+
+  /** Stand-in for the browser's PerformanceObserver, fed by the test. */
+  function installObserverStub() {
+    const instances: {
+      deliver: (entries: Entry[]) => void;
+      pending: Entry[];
+      disconnected: boolean;
+      observedType: string | null;
+    }[] = [];
+    class StubObserver {
+      static supportedEntryTypes = ['resource'];
+      private readonly state: (typeof instances)[number];
+      constructor(callback: (list: { getEntries: () => Entry[] }) => void) {
+        this.state = {
+          deliver: (entries) => callback({ getEntries: () => entries }),
+          pending: [],
+          disconnected: false,
+          observedType: null,
+        };
+        instances.push(this.state);
+      }
+      observe(options: { type: string }) {
+        this.state.observedType = options.type;
+      }
+      takeRecords() {
+        const out = this.state.pending;
+        this.state.pending = [];
+        return out;
+      }
+      disconnect() {
+        this.state.disconnected = true;
+      }
+    }
+    vi.stubGlobal('PerformanceObserver', StubObserver);
+    return instances;
+  }
+
+  it('counts requests to cloud model and App Check hosts made during the window', () => {
+    const instances = installObserverStub();
     const windowStart = beginEgressObservationWindow();
-    entries.push(
-      { name: 'https://firebasevertexai.googleapis.com/v1beta/projects/p/models/m:generateContent' },
-      { name: 'https://content-firebaseappcheck.googleapis.com/v1/projects/p/apps/a:exchangeDebugToken' },
-      { name: 'http://localhost/icon.svg' },
+    const now = performance.now();
+    const observer = instances[0]!;
+    expect(observer.observedType).toBe('resource');
+
+    observer.deliver([
+      { name: 'https://firebasevertexai.googleapis.com/v1beta/projects/p/models/m:generateContent', startTime: now + 5 },
+      { name: 'http://localhost/icon.svg', startTime: now + 6 },
+    ]);
+    // Entries the browser has not delivered yet are collected when the window closes.
+    observer.pending.push(
+      { name: 'https://content-firebaseappcheck.googleapis.com/v1/projects/p/apps/a:exchangeDebugToken', startTime: now + 7 },
+      { name: 'https://on-device-only.invalid/v1beta/projects/x/models/m:generateContent', startTime: now + 8 },
     );
+
+    const observed = finishEgressObservationWindow(windowStart);
+    expect(observed.supported).toBe(true);
+    // The unroutable on-device host counts too: a request addressed to it is an attempt to
+    // reach a model endpoint, even though it cannot be delivered.
+    expect(observed.cloudModelRequestsObserved).toBe(2);
+    expect(observed.appCheckRequestsObserved).toBe(1);
+    expect(observer.disconnected).toBe(true);
+  });
+
+  it('does not depend on how many requests the page made earlier', () => {
+    // The browser keeps only a limited list of past requests (250 by default). Counting must
+    // not rely on that list, or a long session would always report zero.
+    const instances = installObserverStub();
+    const full = Array.from({ length: 250 }, (_, i) => ({ name: `http://localhost/a${i}.js`, startTime: i }));
+    vi.spyOn(performance, 'getEntriesByType').mockImplementation(() => full as unknown as PerformanceEntryList);
+
+    const windowStart = beginEgressObservationWindow();
+    instances[0]!.deliver([
+      { name: 'https://firebasevertexai.googleapis.com/v1beta/projects/p/models/m:generateContent', startTime: performance.now() + 1 },
+    ]);
     const observed = finishEgressObservationWindow(windowStart);
     expect(observed.supported).toBe(true);
     expect(observed.cloudModelRequestsObserved).toBe(1);
-    expect(observed.appCheckRequestsObserved).toBe(1);
     vi.restoreAllMocks();
+  });
+
+  it('says so when the browser cannot observe requests, instead of reporting zero', () => {
+    vi.stubGlobal('PerformanceObserver', undefined);
+    const observed = finishEgressObservationWindow(beginEgressObservationWindow());
+    expect(observed.supported).toBe(false);
   });
 });

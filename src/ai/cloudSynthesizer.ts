@@ -31,6 +31,11 @@ export interface CloudModelRunner {
     renderedPrompt: string;
     schema: ObjectSchema;
     signal?: AbortSignal;
+    /**
+     * Called after everything that has to be waited for (attestation) and immediately before
+     * the text is transmitted. If it throws, nothing is transmitted.
+     */
+    beforeTransmit?: () => void | Promise<void>;
   }): Promise<{
     text: string;
     rawInferenceSource: string | undefined;
@@ -40,7 +45,7 @@ export interface CloudModelRunner {
 
 export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
   return {
-    async generateCloudStructuredJson({ renderedPrompt, schema, signal }) {
+    async generateCloudStructuredJson({ renderedPrompt, schema, signal, beforeTransmit }) {
       // Building the runtime initializes App Check before Firebase AI Logic.
       const { ai, appCheck, config } = getInitializedCloudAiRuntime();
       if (signal?.aborted) {
@@ -49,6 +54,12 @@ export function createFirebaseOnlyInCloudRunner(): CloudModelRunner {
 
       // Attestation first: without an App Check token nothing is transmitted to the model.
       await assertAppCheckIssuesToken(appCheck);
+      if (signal?.aborted) {
+        throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
+      }
+      // Attestation can take a moment. The caller checks once more that the approval still
+      // holds, right before the text leaves.
+      await beforeTransmit?.();
       if (signal?.aborted) {
         throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
       }
@@ -144,10 +155,11 @@ export async function runCloudSelfTest(
 /**
  * Sends one approved packet to the cloud model and validates what comes back.
  *
- * Before the first send and again before every retry it re-verifies that the packet still says
- * exactly what was approved, that the user has not edited the outgoing content since, and that
- * the ledger still supports the approval. If any check fails, nothing (more) is sent. Content
- * that already left the device cannot be recalled, which is why the checks sit before dispatch.
+ * Before the first send, again before every retry, and once more at the last moment before the
+ * text is transmitted, it re-verifies that the packet still says exactly what was approved, that
+ * the user has not edited the outgoing content since, and that the ledger still supports the
+ * approval. If any check fails, nothing (more) is sent. Content that already left the device
+ * cannot be recalled, which is why the checks sit before dispatch.
  */
 export async function synthesizeContinuationFromApprovedPacket(params: {
   packet: ApprovalPacket;
@@ -169,22 +181,29 @@ export async function synthesizeContinuationFromApprovedPacket(params: {
   const started = performance.now();
   let attempts = 0;
 
+  const assertApprovalStillHolds = async (): Promise<void> => {
+    await verifyApprovalPacketIntegrity(params.packet, resolveDraft());
+    params.assertPacketStillEligible?.();
+    if (params.signal?.aborted) {
+      throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
+    }
+  };
+
   const { proposal, rawInferenceSource } = await withSameModeBoundedRetry({
     mode: 'ONLY_IN_CLOUD',
     maxAttempts: 2,
     signal: params.signal,
     operation: async () => {
-      await verifyApprovalPacketIntegrity(params.packet, resolveDraft());
-      params.assertPacketStillEligible?.();
-      if (params.signal?.aborted) {
-        throw new ClassifiedAiError('ABORTED', 'The request was cancelled.', false);
-      }
+      // The same checks run twice per attempt: here, so a stale approval fails fast, and again
+      // inside the runner at the last moment before the text is transmitted.
+      await assertApprovalStillHolds();
 
       attempts += 1;
       const response = await runner.generateCloudStructuredJson({
         renderedPrompt: params.packet.renderedPrompt,
         schema: CLOUD_CONTINUATION_SCHEMA,
         signal: params.signal,
+        beforeTransmit: assertApprovalStillHolds,
       });
 
       const validatedProposal = validateCloudContinuationOutput({

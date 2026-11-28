@@ -219,6 +219,15 @@ test('synthetic Google endpoints: exactly the approved text is sent, with an App
   expect(probeRequest.body).toContain(SELF_TEST_MARKER);
   expect(probeRequest.body).not.toContain('TrailBeacon');
   expect(probeRequest.body).not.toContain(CHROME_DECISION);
+
+  // A finished request can be followed by a new one, which needs its own approval.
+  const again = await openApprovalDialog(page);
+  await again.getByTestId('new-cloud-request-btn').click();
+  await expect(again.getByTestId('cloud-dispatch-success')).toHaveCount(0);
+  await expect(again.getByTestId('send-approved-cloud-btn')).toBeDisabled();
+  await again.getByRole('checkbox', { name: new RegExp(OFFLINE_TASK) }).check();
+  await expect(again.getByTestId('approve-packet-btn')).toBeEnabled();
+  expect(net.to('firebasevertexai.googleapis.com')).toHaveLength(2);
 });
 
 test('synthetic Google endpoints: a reply that arrives after switching projects stays with the project that asked', async ({

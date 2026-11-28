@@ -329,6 +329,35 @@ describe('sending', () => {
     expect(runner.generateCloudStructuredJson).not.toHaveBeenCalled();
   });
 
+  it('checks the approval again at the last moment before transmitting', async () => {
+    const { project, decision } = await fixture();
+    const packet = await approve(project, [decision.id]);
+    let live = project;
+    const transmitted: string[] = [];
+    // A runner that, like the real one, has a wait (attestation) between being called and
+    // actually transmitting, and asks for a last check in between.
+    const runner: CloudModelRunner = {
+      generateCloudStructuredJson: vi.fn(async ({ renderedPrompt, beforeTransmit }) => {
+        // While the runner waits, the user rejects the approved item.
+        live = replaceRecord(live, transitionRecordLifecycle({ record: decision, targetState: 'rejected' }));
+        await beforeTransmit?.();
+        transmitted.push(renderedPrompt);
+        return { text: cloudReplyFor(packet), rawInferenceSource: 'in_cloud', modelName: 'stand-in' };
+      }),
+    };
+
+    await expect(
+      synthesizeContinuationFromApprovedPacket({
+        packet,
+        runner,
+        assertPacketStillEligible: () => verifyApprovalPacketWorkspaceEligibility({ packet, ...live }),
+      }),
+    ).rejects.toBeInstanceOf(ApprovalInvalidatedError);
+    // The runner was entered once, and the text was never transmitted.
+    expect(runner.generateCloudStructuredJson).toHaveBeenCalledTimes(1);
+    expect(transmitted).toEqual([]);
+  });
+
   it('re-checks before a retry and does not resend once the approval no longer holds', async () => {
     const { project, decision } = await fixture();
     const packet = await approve(project, [decision.id]);

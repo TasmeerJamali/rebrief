@@ -190,7 +190,7 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
       size="xl"
       testId="cloud-approval-gate"
       title="Suggest next steps"
-      description="A cloud model can turn items you have confirmed into a short plan for your next session. You choose exactly what it sees. Your raw notes are never sent."
+      description="A cloud model can turn items you have confirmed into a short plan for your next session. It sees only the text shown below: the items you tick and, unless you leave them out, the sentences they quote. Nothing else from your notes is sent."
       footer={
         <>
           <span className="modal-foot-note" role="status">
@@ -200,17 +200,29 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
             Close
           </button>
           {status === 'succeeded' ? (
-            <button
-              type="button"
-              className="btn btn--primary"
-              onClick={() => {
-                onClose();
-                onViewInHandoff();
-              }}
-              data-testid="view-suggestions-btn"
-            >
-              See suggestions in Handoff
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn"
+                // Clears the finished result. The approval was used up by the send, so a new
+                // request needs a new approval.
+                onClick={() => onMutateCloudDraft((prev) => prev)}
+                data-testid="new-cloud-request-btn"
+              >
+                New request
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => {
+                  onClose();
+                  onViewInHandoff();
+                }}
+                data-testid="view-suggestions-btn"
+              >
+                See suggestions in Handoff
+              </button>
+            </>
           ) : isPending ? (
             <button type="button" className="btn btn--danger" onClick={onCancelCloud} data-testid="cancel-cloud-btn">
               Cancel request
@@ -530,7 +542,8 @@ export const CloudApprovalModal: React.FC<CloudApprovalModalProps> = ({
 
         {isPending && (
           <div className="callout callout--accent" role="status" data-testid="cloud-dispatch-pending">
-            The approved content was sent to the cloud model. Waiting for its reply.
+            Sending the approved content. App Check verifies this app first, and the text is
+            transmitted only after that. Waiting for the reply.
           </div>
         )}
 
