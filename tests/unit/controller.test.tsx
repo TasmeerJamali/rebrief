@@ -1,8 +1,9 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CloudModelRunner } from '../../src/ai/cloudSynthesizer';
 import type { OnDeviceModelRunner } from '../../src/ai/onDeviceExtractor';
 import { evaluateProposalFreshness } from '../../src/domain/handoff';
+import { deleteSourceConservatively } from '../../src/domain/ledger';
 import { DEMO_UNSELECTED_PRIVATE_SENTINEL, SYNTHETIC_SAMPLE_SOURCES } from '../../src/domain/sampleData';
 import { useRebriefController, type ControllerDependencies } from '../../src/state/useRebriefController';
 import * as storage from '../../src/storage/indexedDbStore';
@@ -63,6 +64,11 @@ beforeEach(async () => {
   await wipeTestIndexedDb();
   localStorage.clear();
   vi.mocked(storage.saveWorkspaceBundle).mockClear();
+});
+
+// Unmount every controller, so one test's "tab" cannot hear another test's changes.
+afterEach(() => {
+  cleanup();
 });
 
 describe('a cloud request belongs to the project that started it', () => {
@@ -493,5 +499,91 @@ describe('saving', () => {
     expect(result.current.bundle!.records.every((r) => r.origin === 'sample')).toBe(true);
     expect(result.current.canLoadPrewrittenSampleReview).toBe(false);
     await expect(result.current.loadPrewrittenSampleReview()).rejects.toThrow(/untouched sample/);
+  });
+});
+
+describe('the same project open in two tabs', () => {
+  /** Stands in for another tab: changes the stored project behind this controller's back. */
+  async function deleteSourceDInAnotherTab(projectId: string) {
+    const stored = (await storage.loadWorkspaceBundle(projectId))!;
+    const changed = deleteSourceConservatively({ state: stored, sourceId: stored.sources[3]!.id });
+    await storage.saveWorkspaceBundle(
+      {
+        ...changed,
+        workspace: {
+          ...changed.workspace,
+          updatedAt: new Date(Date.parse(stored.workspace.updatedAt) + 5).toISOString(),
+        },
+      },
+      { expectedStoredUpdatedAt: stored.workspace.updatedAt },
+    );
+  }
+
+  it('refuses a change made on an outdated copy, shows the stored version and says why', async () => {
+    const { result } = await mountController();
+    await act(async () => {
+      await result.current.loadSampleProject({ includePrewrittenReview: true });
+    });
+    const projectId = result.current.bundle!.workspace.id;
+    const originalName = result.current.bundle!.workspace.name;
+
+    await deleteSourceDInAnotherTab(projectId);
+    // This tab has not heard about it and still shows source D as active.
+    expect(result.current.bundle!.sources[3]!.status).toBe('active');
+
+    let failure: unknown;
+    await act(async () => {
+      failure = await result.current.renameCurrentProject('Renamed from a stale tab').catch((e: unknown) => e);
+    });
+    expect(failure).toBeInstanceOf(storage.StorageConflictError);
+
+    // Nothing from the stale copy was written: the other tab's work stands.
+    const persisted = (await storage.loadWorkspaceBundle(projectId))!;
+    expect(persisted.workspace.name).toBe(originalName);
+    expect(persisted.sources[3]!.status).toBe('deleted');
+    expect(persisted.records.filter((r) => r.staleReason === 'source_deleted')).toHaveLength(2);
+
+    // This tab now shows the stored version and explains what happened.
+    expect(result.current.bundle!.sources[3]!.status).toBe('deleted');
+    expect(result.current.bundle!.workspace.name).toBe(originalName);
+    expect(result.current.saveState).toBe('error');
+    expect(result.current.storageError).toMatch(/changed in another tab/);
+
+    // The next change starts from the fresh copy and goes through, keeping the other tab's work.
+    await act(async () => {
+      await result.current.renameCurrentProject('Renamed after reload');
+    });
+    const after = (await storage.loadWorkspaceBundle(projectId))!;
+    expect(after.workspace.name).toBe('Renamed after reload');
+    expect(after.sources[3]!.status).toBe('deleted');
+    expect(result.current.saveState).toBe('saved');
+  });
+
+  it('a second tab picks up a change made in the first', async () => {
+    const tabA = await mountController();
+    await act(async () => {
+      await tabA.result.current.loadSampleProject({ includePrewrittenReview: true });
+    });
+    const projectId = tabA.result.current.bundle!.workspace.id;
+    const tabB = await mountController();
+    await waitFor(() => expect(tabB.result.current.bundle?.workspace.id).toBe(projectId));
+
+    await act(async () => {
+      await tabA.result.current.deleteSource(tabA.result.current.bundle!.sources[3]!.id);
+    });
+
+    await waitFor(() => expect(tabB.result.current.bundle!.sources[3]!.status).toBe('deleted'));
+    expect(
+      tabB.result.current.bundle!.records.filter((r) => r.staleReason === 'source_deleted'),
+    ).toHaveLength(2);
+
+    // A change in tab B now builds on tab A's, instead of undoing it.
+    await act(async () => {
+      await tabB.result.current.renameCurrentProject('Renamed in tab B');
+    });
+    const stored = (await storage.loadWorkspaceBundle(projectId))!;
+    expect(stored.workspace.name).toBe('Renamed in tab B');
+    expect(stored.sources[3]!.status).toBe('deleted');
+    await waitFor(() => expect(tabA.result.current.bundle!.workspace.name).toBe('Renamed in tab B'));
   });
 });

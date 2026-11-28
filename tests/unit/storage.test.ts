@@ -11,6 +11,7 @@ import {
   REBRIEF_DB_NAME,
   resetDbConnectionForTests,
   saveWorkspaceBundle,
+  StorageConflictError,
   StorageFailureError,
 } from '../../src/storage/indexedDbStore';
 import { approve, confirm, makeProject, proposalFrom, revisionOf, suggest, withRecords, wipeTestIndexedDb } from './helpers';
@@ -176,6 +177,69 @@ describe('project storage', () => {
       const loaded = (await loadWorkspaceBundle(project.workspace.id))!;
       expect(loaded.records.map((r) => r.statement)).toEqual(extracted.records.map((r) => r.statement));
     }
+  });
+
+  it('refuses a save that was based on an outdated copy of the project, and changes nothing', async () => {
+    // Two tabs open the same project.
+    const project = await makeProject([{ title: 'Notes', content: 'Keep this. Also this.' }]);
+    await saveWorkspaceBundle(project);
+    const tabA = (await loadWorkspaceBundle(project.workspace.id))!;
+    const tabB = (await loadWorkspaceBundle(project.workspace.id))!;
+
+    // Tab A adds an item and saves.
+    const added = suggest(tabA, 0, { statement: 'Added in tab A', quotation: 'Keep this.' });
+    const afterA = {
+      ...withRecords(tabA, [added]),
+      workspace: { ...tabA.workspace, updatedAt: '2026-11-28T10:00:01.000Z' },
+    };
+    await saveWorkspaceBundle(afterA, { expectedStoredUpdatedAt: tabA.workspace.updatedAt });
+
+    // Tab B, still holding the old copy, renames the project.
+    const staleRename = {
+      ...tabB,
+      workspace: { ...tabB.workspace, name: 'Renamed in tab B', updatedAt: '2026-11-28T10:00:02.000Z' },
+    };
+    await expect(
+      saveWorkspaceBundle(staleRename, { expectedStoredUpdatedAt: tabB.workspace.updatedAt }),
+    ).rejects.toBeInstanceOf(StorageConflictError);
+
+    // Tab A's work is intact: the item is still there and the name did not change.
+    const stored = (await loadWorkspaceBundle(project.workspace.id))!;
+    expect(stored.workspace.name).toBe(project.workspace.name);
+    expect(stored.records.map((r) => r.statement)).toEqual(['Added in tab A']);
+
+    // A save that starts from the stored state goes through.
+    await saveWorkspaceBundle(
+      { ...stored, workspace: { ...stored.workspace, name: 'Renamed properly', updatedAt: '2026-11-28T10:00:03.000Z' } },
+      { expectedStoredUpdatedAt: stored.workspace.updatedAt },
+    );
+    expect((await loadWorkspaceBundle(project.workspace.id))!.workspace.name).toBe('Renamed properly');
+
+    // A project that was deleted elsewhere cannot be brought back by a stale save.
+    await deleteWorkspaceCompletely(project.workspace.id);
+    await expect(
+      saveWorkspaceBundle(staleRename, { expectedStoredUpdatedAt: tabB.workspace.updatedAt }),
+    ).rejects.toBeInstanceOf(StorageConflictError);
+    expect(await loadWorkspaceBundle(project.workspace.id)).toBeNull();
+  });
+
+  it('a save that fails part way leaves nothing behind', async () => {
+    const project = await makeProject([{ title: 'Notes', content: 'Original text. Second line.' }]);
+    await saveWorkspaceBundle(project);
+
+    // One save that renames the project, adds an item, and (wrongly) tries to rewrite a revision.
+    const forgedRevision = { ...project.revisions[0]!, content: 'Rewritten text.', contentHash: 'f'.repeat(64) };
+    const bad = {
+      ...withRecords(project, [suggest(project, 0, { statement: 'Should not be stored', quotation: 'Second line.' })]),
+      workspace: { ...project.workspace, name: 'Should not be stored either' },
+      revisions: [forgedRevision],
+    };
+    await expect(saveWorkspaceBundle(bad)).rejects.toThrow(/Immutability/);
+
+    const stored = (await loadWorkspaceBundle(project.workspace.id))!;
+    expect(stored.workspace.name).toBe(project.workspace.name);
+    expect(stored.records).toEqual([]);
+    expect(stored.revisions[0]!.content).toBe('Original text. Second line.');
   });
 
   it('removes items that are no longer in the saved state', async () => {

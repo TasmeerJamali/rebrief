@@ -90,6 +90,17 @@ export class StorageFailureError extends Error {
   }
 }
 
+/**
+ * Thrown when a save was based on a copy of the project that is no longer the stored one, for
+ * example because the project was changed or deleted in another tab. Nothing is written.
+ */
+export class StorageConflictError extends StorageFailureError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StorageConflictError';
+  }
+}
+
 let dbPromise: Promise<IDBPDatabase<RebriefDbSchema>> | null = null;
 
 /** Closes the shared connection. Used by tests to simulate a page reload. */
@@ -282,22 +293,58 @@ export async function loadWorkspaceBundle(
   }
 }
 
-export async function saveWorkspaceBundle(bundle: WorkspaceStateBundle): Promise<void> {
+/**
+ * Saves a whole project in one transaction: everything is written, or nothing is.
+ *
+ * `expectedStoredUpdatedAt` is the `updatedAt` of the stored project that the caller's copy was
+ * derived from (`null` if the project is expected not to exist yet). If the stored project is at
+ * a different stamp, another tab has saved or deleted it since, and writing this copy would undo
+ * that work, so the save is refused with a `StorageConflictError`. Leave it out only when
+ * creating a project.
+ */
+export async function saveWorkspaceBundle(
+  bundle: WorkspaceStateBundle,
+  options?: { expectedStoredUpdatedAt?: string | null },
+): Promise<void> {
+  const wsId = bundle.workspace.id;
+  for (const prop of bundle.cloudProposals) {
+    if (prop.workspaceId !== wsId) {
+      throw new StorageFailureError(
+        `Proposal ownership mismatch: cannot save proposal "${prop.id}" (owner "${String(prop.workspaceId)}") into project "${wsId}".`,
+      );
+    }
+  }
+
+  let db: IDBPDatabase<RebriefDbSchema>;
   try {
-    const wsId = bundle.workspace.id;
-    for (const prop of bundle.cloudProposals) {
-      if (prop.workspaceId !== wsId) {
-        throw new StorageFailureError(
-          `Proposal ownership mismatch: cannot save proposal "${prop.id}" (owner "${String(prop.workspaceId)}") into project "${wsId}".`,
+    db = await getDb();
+  } catch (err) {
+    if (err instanceof StorageFailureError) throw err;
+    throw new StorageFailureError(
+      `Failed to save local changes (${err instanceof Error ? err.message : String(err)}).`,
+      err,
+    );
+  }
+
+  const tx = db.transaction(
+    ['workspaces', 'sources', 'revisions', 'records', 'snapshots', 'cloudProposals'],
+    'readwrite',
+  );
+  // An aborted transaction rejects `done`. That rejection is expected below and handled there.
+  const finished = tx.done.catch(() => undefined);
+
+  try {
+    if (options && options.expectedStoredUpdatedAt !== undefined) {
+      const stored = await tx.objectStore('workspaces').get(wsId);
+      const storedStamp = stored?.updatedAt ?? null;
+      if (storedStamp !== options.expectedStoredUpdatedAt) {
+        throw new StorageConflictError(
+          stored
+            ? 'This project was changed in another tab or window after this copy was loaded.'
+            : 'This project was deleted in another tab or window.',
         );
       }
     }
-
-    const db = await getDb();
-    const tx = db.transaction(
-      ['workspaces', 'sources', 'revisions', 'records', 'snapshots', 'cloudProposals'],
-      'readwrite',
-    );
 
     await tx.objectStore('workspaces').put(bundle.workspace);
 
@@ -349,6 +396,13 @@ export async function saveWorkspaceBundle(bundle: WorkspaceStateBundle): Promise
 
     await tx.done;
   } catch (err) {
+    // Roll back whatever this transaction already wrote, so a failed save leaves nothing behind.
+    try {
+      tx.abort();
+    } catch {
+      // The transaction had already finished or aborted on its own.
+    }
+    await finished;
     if (err instanceof StorageFailureError) throw err;
     throw new StorageFailureError(
       `Failed to save local changes (${err instanceof Error ? err.message : String(err)}).`,

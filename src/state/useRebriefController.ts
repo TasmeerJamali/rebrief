@@ -50,6 +50,7 @@ import {
   loadWorkspaceBundle,
   recordCapabilityObservation,
   saveWorkspaceBundle,
+  StorageConflictError,
   type CapabilityObservationLog,
 } from '../storage/indexedDbStore';
 import {
@@ -182,6 +183,19 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Channel on which tabs of this app tell each other that a project was saved or deleted. */
+const PROJECT_CHANGE_CHANNEL = 'rebrief-project-changes';
+
+/**
+ * The stamp written with each save. It always moves forward, even for two saves within the same
+ * millisecond, because a save is only accepted if the stored stamp is the one it started from.
+ */
+function nextStoredStamp(previousIso: string): string {
+  const now = Date.now();
+  const previous = Date.parse(previousIso);
+  return new Date(Number.isFinite(previous) && previous >= now ? previous + 1 : now).toISOString();
+}
+
 export function useRebriefController(deps: ControllerDependencies = {}) {
   const depsRef = useRef(deps);
   depsRef.current = deps;
@@ -243,6 +257,16 @@ export function useRebriefController(deps: ControllerDependencies = {}) {
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  const projectChannelRef = useRef<BroadcastChannel | null>(null);
+  /** Tells other tabs of this app that a project was saved or deleted. */
+  const announceProjectChange = useCallback((workspaceId: string) => {
+    try {
+      projectChannelRef.current?.postMessage({ workspaceId });
+    } catch {
+      // The channel is closed. Other tabs still cannot overwrite this save; see commit().
+    }
   }, []);
 
   const updateProjectUi = useCallback(
@@ -337,18 +361,34 @@ export function useRebriefController(deps: ControllerDependencies = {}) {
           }
           const next: WorkspaceStateBundle = {
             ...mutated,
-            workspace: { ...mutated.workspace, updatedAt: new Date().toISOString() },
+            workspace: {
+              ...mutated.workspace,
+              updatedAt: nextStoredStamp(base.workspace.updatedAt),
+            },
           };
           setSaveState('saving');
           try {
-            await saveWorkspaceBundle(next);
+            // The save is accepted only if storage still holds the copy this change started
+            // from. Another tab may have saved or deleted the project since.
+            await saveWorkspaceBundle(next, {
+              expectedStoredUpdatedAt: base.workspace.updatedAt,
+            });
           } catch (err) {
+            if (err instanceof StorageConflictError) {
+              await adoptStoredProjectRef.current(workspaceId).catch(() => null);
+              setSaveState('error');
+              setStorageError(
+                'This project was changed in another tab or window. The latest version is shown now, and your last change was not applied. Check it and try again.',
+              );
+              throw err;
+            }
             setSaveState('error');
             setStorageError(
               `Your last change was not saved. ${errorMessage(err)} Nothing was lost on screen; try again.`,
             );
             throw err;
           }
+          announceProjectChange(workspaceId);
           latestBundlesRef.current.set(workspaceId, next);
           if (activeWorkspaceIdRef.current === workspaceId) {
             setBundle(next);
@@ -364,8 +404,79 @@ export function useRebriefController(deps: ControllerDependencies = {}) {
       commitQueuesRef.current.set(workspaceId, run);
       return run;
     },
-    [],
+    [announceProjectChange],
   );
+
+  /**
+   * Replaces this tab's copy of a project with what is stored. Used when another tab saved or
+   * deleted the project. Returns the stored project, or null if it no longer exists.
+   */
+  const adoptStoredProject = useCallback(
+    async (workspaceId: string): Promise<WorkspaceStateBundle | null> => {
+      const [fresh, list] = await Promise.all([loadWorkspaceBundle(workspaceId), listWorkspaces()]);
+      if (!mountedRef.current) return fresh;
+      setWorkspaces(list);
+
+      if (!fresh) {
+        // Deleted elsewhere: stop work in flight for it and move to another project, if any.
+        extractAbortByWorkspaceRef.current.get(workspaceId)?.abort();
+        cloudAbortByWorkspaceRef.current.get(workspaceId)?.abort();
+        latestBundlesRef.current.delete(workspaceId);
+        setProjectUiById((prev) => {
+          if (!(workspaceId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[workspaceId];
+          return copy;
+        });
+        if (activeWorkspaceIdRef.current === workspaceId) {
+          const nextId = list.find((w) => w.id !== workspaceId)?.id;
+          const next = nextId ? await loadWorkspaceBundle(nextId) : null;
+          if (!mountedRef.current) return null;
+          activate(next);
+          setActiveScreen((screen) =>
+            screen === 'settings' ? screen : next && next.sources.length > 0 ? 'review' : 'sources',
+          );
+          setNotice({ kind: 'warning', message: 'This project was deleted in another tab.' });
+        }
+        return null;
+      }
+
+      const known = latestBundlesRef.current.get(workspaceId);
+      if (known && known.workspace.updatedAt === fresh.workspace.updatedAt) {
+        return fresh;
+      }
+      latestBundlesRef.current.set(workspaceId, fresh);
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        setBundle(fresh);
+      }
+      return fresh;
+    },
+    [activate],
+  );
+  const adoptStoredProjectRef = useRef(adoptStoredProject);
+  adoptStoredProjectRef.current = adoptStoredProject;
+
+  // Other tabs announce their saves. Each announcement is handled after any change this tab is
+  // still saving for the same project, so the two never interleave.
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(PROJECT_CHANGE_CHANNEL);
+    projectChannelRef.current = channel;
+    channel.onmessage = (event: MessageEvent) => {
+      const workspaceId = (event.data as { workspaceId?: unknown } | null)?.workspaceId;
+      if (typeof workspaceId !== 'string') return;
+      const previous = commitQueuesRef.current.get(workspaceId) ?? Promise.resolve();
+      const run = previous
+        .catch(() => undefined)
+        .then(() => adoptStoredProjectRef.current(workspaceId))
+        .catch(() => null);
+      commitQueuesRef.current.set(workspaceId, run);
+    };
+    return () => {
+      channel.close();
+      projectChannelRef.current = null;
+    };
+  }, []);
 
   const requireActiveWorkspaceId = useCallback((): string => {
     const id = activeWorkspaceIdRef.current;
@@ -482,9 +593,10 @@ export function useRebriefController(deps: ControllerDependencies = {}) {
       activate(fresh);
       setStorageError(null);
       setSaveState('saved');
+      announceProjectChange(fresh.workspace.id);
       return fresh;
     },
-    [activate],
+    [activate, announceProjectChange],
   );
 
   const createBlankProject = useCallback(
@@ -599,6 +711,7 @@ export function useRebriefController(deps: ControllerDependencies = {}) {
     commitQueuesRef.current.delete(deletedId);
 
     await deleteWorkspaceCompletely(deletedId);
+    announceProjectChange(deletedId);
 
     setProjectUiById((prev) => {
       const copy = { ...prev };
@@ -620,7 +733,7 @@ export function useRebriefController(deps: ControllerDependencies = {}) {
     activate(null);
     setActiveScreen('sources');
     setNotice({ kind: 'info', message: 'Project deleted from this browser.' });
-  }, [activate]);
+  }, [activate, announceProjectChange]);
 
   // ---------------------------------------------------------------------------
   // Sources
