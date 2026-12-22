@@ -1,5 +1,9 @@
 # Rebrief
 
+**[Try the two-site handoff checker](https://rebrief-planner-tj.netlify.app/)** · [Prototype guide and test commands](relay/README.md)
+
+The new planner checks a decision from a previous session against a line you approve in a separate source window. It rechecks the approval before export. The original Firebase application and its build stay separate.
+
 **Review what changed before your next AI session.**
 
 You come back to a project after a week, or you move from one coding assistant to another. Your

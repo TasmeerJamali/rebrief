@@ -11,3 +11,4 @@ test-results/
 firebase-debug.log
 *.tsbuildinfo
 evidence/local-debug/
+dist-relay/

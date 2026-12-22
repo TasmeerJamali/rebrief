@@ -38,6 +38,12 @@ Shipped with the application:
    Bundled through the Fontsource packages @fontsource/ibm-plex-sans and
    @fontsource/ibm-plex-mono (https://github.com/fontsource/font-files).
 
+6. Open Agentic Web browser runtime and action bridge (two-site prototype only)
+   Cognizant AI Lab, Apache-2.0. See relay/vendor/runtime/LICENSE.txt.
+   https://github.com/cognizant-ai-labs/agentic-web/tree/1dea725bfd77e2a6cdeca13eea3547ad7672fabe
+   Rebrief disables cross-port cookie mirroring and remounts the model interface
+   after a settings change so the live handoff stays connected.
+
 Used for building and testing only, not shipped:
 
    vite, @vitejs/plugin-react, typescript, vitest, @playwright/test, @testing-library/react,

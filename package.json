@@ -11,6 +11,9 @@
   "homepage": "https://github.com/TasmeerJamali/rebrief#readme",
   "type": "module",
   "scripts": {
+    "relay:build": "tsc -p relay/tsconfig.json && node scripts/build-relay.mjs",
+    "relay:start": "node scripts/serve-relay.mjs",
+    "relay:test": "playwright test --config=relay/playwright.config.ts",
     "dev": "vite --host 127.0.0.1 --port 5179 --strictPort",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4179 --strictPort",
