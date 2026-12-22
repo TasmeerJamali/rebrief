@@ -42,7 +42,8 @@ Shipped with the application:
    Cognizant AI Lab, Apache-2.0. See relay/vendor/runtime/LICENSE.txt.
    https://github.com/cognizant-ai-labs/agentic-web/tree/1dea725bfd77e2a6cdeca13eea3547ad7672fabe
    Rebrief disables cross-port cookie mirroring and remounts the model interface
-   after a settings change so the live handoff stays connected.
+   after a settings change so the live handoff stays connected. The runner
+   shares only the live status code. AI Studio defaults to Gemini 3.1 Flash-Lite.
 
 Used for building and testing only, not shipped:
 

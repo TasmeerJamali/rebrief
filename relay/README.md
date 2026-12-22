@@ -67,4 +67,4 @@ A scripted pass establishes discovery, published files and browser behavior unde
 
 ### Provenance
 
-The public networks and actions are authored for Rebrief. The browser runtime and bridge HTML come from cognizant-ai-labs/agentic-web at 1dea725bfd77e2a6cdeca13eea3547ad7672fabe. The Apache-2.0 runtime license is bundled. Two documented runtime changes disable the loopback key cookie and refresh the assistant without dropping the live source window. See NOTICE and relay/THIRD_PARTY.txt.
+The public networks and actions are authored for Rebrief. The browser runtime and bridge HTML come from cognizant-ai-labs/agentic-web at 1dea725bfd77e2a6cdeca13eea3547ad7672fabe. The Apache-2.0 runtime license is bundled. Rebrief disables the loopback key cookie, refreshes the assistant without dropping the source window and recommends Gemini 3.1 Flash-Lite for Google AI Studio. The runner constructs partner requests from a fixed set of live status codes. The planner rechecks that the displayed code is still current before allowing a call. See NOTICE and relay/THIRD_PARTY.txt.

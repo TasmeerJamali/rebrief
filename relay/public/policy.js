@@ -3,7 +3,7 @@ const responses = {
   verified: ['copy', 'Copy the dated decision. Check it again if the source changes.'],
   different: [
     'replace',
-    'Compare the wording. Replace the old line only after reviewing the approved one.',
+    'Compare the wording on the planner page using Compare exact changes. Keep export on hold and keep both lines out of chat.',
   ],
   stale: ['review', 'Review and approve the latest source before planning.'],
   unavailable: ['stop', 'Open the source in its original browser and request a fresh check.'],

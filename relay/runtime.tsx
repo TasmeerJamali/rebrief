@@ -23,10 +23,13 @@ export function Assistant() {
           sandboxWorkerUrl: location.origin + '/runtime/sandbox-worker.js',
         });
         const ask = engine.onConsent;
-        engine.onConsent = async (info: { peerOrigin: string }) => {
-          if (!isDesk || info.peerOrigin !== new URL(vault).host || !ask) return 'decline';
+        engine.onConsent = async (info: { peerOrigin: string; kind: string; requestText: string }) => {
+          if (!isDesk || info.kind !== 'network' || info.peerOrigin !== new URL(vault).host || !ask) return 'decline';
           const response = await ask.call(engine, info);
-          return response === 'allow' || response === 'always' ? 'allow' : 'decline';
+          if (response !== 'allow' && response !== 'always') return 'decline';
+          // Approval is specific to the displayed code. A late click must not
+          // send a code that is already out of date.
+          return (await window.rebriefStatus?.())?.status === info.requestText ? 'allow' : 'decline';
         };
       })
       .catch(() => setError(true));

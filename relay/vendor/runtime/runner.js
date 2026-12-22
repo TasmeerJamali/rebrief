@@ -641,7 +641,11 @@ export async function dispatchToolCall(ctx, entry, args, parentSpan, chain) {
   }
 
   if (entry.kind === "remote") {
-    const requestText = argsToText(args);
+    // Rebrief: never forward a model-generated prompt or notes. The partner
+    // only needs the live enum that the user sees in the consent card.
+    const state = (await globalThis.rebriefStatus?.())?.status;
+    const requestText = ["verified", "different", "stale", "denied", "expired", "waiting", "idle", "unavailable"].includes(state)
+      ? state : "unavailable";
     const host = hostOfUrl(entry.url);
     const parsed = parseExternalAgent(entry.url, ctx.baseOrigin);
     const budgetKey = `${parsed.origin}::${parsed.agentName}`;

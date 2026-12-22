@@ -81,6 +81,8 @@ test('planner follows internal review then approved peer read without exposing p
   await page.locator('#ns-send').click();
   const allow = page.locator('button[data-d="allow"]');
   await expect(allow).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('.ns-consent')).toContainText('“different”');
+  await expect(page.locator('.ns-consent')).not.toContainText('What do you advise');
   expect(peers).toHaveLength(0);
   await allow.click();
   await expect(page.locator('#ns-msgs')).toContainText('Review the wording before copying.', {
